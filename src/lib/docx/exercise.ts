@@ -2,6 +2,7 @@ import Docxtemplater from "docxtemplater";
 import PizZip from "pizzip";
 import { sanitizePatientNameOnly } from "@/lib/calendar/title";
 import type { BinaryBytes } from "@/lib/docx/bytes";
+import { sanitizeDocxFilenameSegment } from "@/lib/docx/progress-core";
 import { buildStructuredRemarks } from "@/lib/docx/remarks";
 import { generateCleanDocxBuffer } from "@/lib/docx/zip-xml-core";
 
@@ -21,6 +22,10 @@ export type ExerciseFields = {
   customRemark?: string;
 };
 
+function neutralizeTemplateDelimiters(raw: string): string {
+  return raw.replaceAll("{{", "｛｛").replaceAll("}}", "｝｝");
+}
+
 export function applyExerciseTemplate(template: BinaryBytes, input: ExerciseFields): Buffer {
   const zip = new PizZip(normalizeExercisePackage(template));
   const doc = new Docxtemplater(zip, {
@@ -29,11 +34,11 @@ export function applyExerciseTemplate(template: BinaryBytes, input: ExerciseFiel
     delimiters: { start: "{{", end: "}}" },
   });
   doc.render({
-    NAME: sanitizePatientNameOnly(input.name ?? ""),
-    ICM: input.caseNumber ?? "",
-    DATE: input.date,
+    NAME: neutralizeTemplateDelimiters(sanitizePatientNameOnly(input.name ?? "")),
+    ICM: neutralizeTemplateDelimiters(input.caseNumber ?? ""),
+    DATE: neutralizeTemplateDelimiters(input.date),
     STRUCTURED_REMARKS: (() => {
-      const text = buildStructuredRemarks(input);
+      const text = neutralizeTemplateDelimiters(buildStructuredRemarks(input));
       return text ? `${text}；` : "";
     })(),
   });
@@ -103,7 +108,9 @@ function detectMagicExtension(body: BinaryBytes): string {
 }
 
 export function exerciseFilename(input: { caseNumber?: string; name?: string; date: string }): string {
-  const cleanName = sanitizePatientNameOnly(input.name ?? "");
-  if (input.caseNumber && cleanName) return `${input.caseNumber} ${cleanName} Exercsie ${input.date}.docx`;
-  return `Exercsie ${input.date}.docx`;
+  const cleanCase = sanitizeDocxFilenameSegment(input.caseNumber ?? "");
+  const cleanName = sanitizeDocxFilenameSegment(sanitizePatientNameOnly(input.name ?? ""));
+  const cleanDate = sanitizeDocxFilenameSegment(input.date) || "undated";
+  if (cleanCase && cleanName) return `${cleanCase} ${cleanName} Exercsie ${cleanDate}.docx`;
+  return `Exercsie ${cleanDate}.docx`;
 }

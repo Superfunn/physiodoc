@@ -468,6 +468,17 @@ function stripLeadingTitleFromCues(extractedText: string, title: string): string
     .replace(/\\\)/g, "\\s*[\\)）]")
     .replace(/\s+/g, "\\s*");
   const stripped = trimmed.replace(new RegExp(`^${escapedFlexible}\\s*`, "i"), "").trim();
+  if (stripped && stripped !== trimmed) return stripped;
+
+  const baseTitle = title.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  if (baseTitle && baseTitle !== title) {
+    const baseFlexible = baseTitle
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\s*<>\s*/g, "\\s*<\\s*>\\s*")
+      .replace(/\s+/g, "\\s*");
+    const strippedBase = trimmed.replace(new RegExp(`^${baseFlexible}\\s*`, "i"), "").trim();
+    if (strippedBase) return strippedBase;
+  }
   return stripped || trimmed;
 }
 

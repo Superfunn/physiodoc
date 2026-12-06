@@ -1,6 +1,8 @@
 import { applyClinicalCommonSense } from "@/lib/workspace/clinical-inference";
 import { isHbtRefused } from "@/lib/workspace/hbt";
+import { summariseMask } from "@/lib/workspace/mask-summary";
 import type { PastedField } from "@/lib/workspace/paste-progress";
+import { isRomFieldLabel, normalizeRomLabel } from "@/lib/workspace/progress-options";
 import { sortProgressFields } from "@/lib/workspace/progress-order";
 import type { CaseExercisePlan, CasePlanItem, CaseSession } from "@/lib/batch/state";
 
@@ -85,7 +87,11 @@ export function buildClipboardPromptForCases(
   ].join("\n");
 
   const sections = cases.map((session, idx) => {
-    const title = [session.facts.caseNumber, session.facts.name].filter(Boolean).join(" ") || `個案 ${idx + 1}`;
+    const maskedNote = summariseMask(session.note.trim(), {
+      name: session.facts.name,
+      caseNumber: session.facts.caseNumber,
+      address: session.facts.address,
+    }).masked;
     const meta = [
       session.facts.date ? `日期：${session.facts.date}` : "",
       session.facts.diagnosis ? `診斷：${session.facts.diagnosis}` : "",
@@ -96,9 +102,9 @@ export function buildClipboardPromptForCases(
       .join("　");
 
     return [
-      `### 個案 ${idx + 1}：${title}`,
+      `### 個案 ${idx + 1}`,
       meta,
-      session.note.trim() ? `會診說明：\n${session.note.trim()}` : "會診說明：（空）",
+      maskedNote ? `會診說明：\n${maskedNote}` : "會診說明：（空）",
     ]
       .filter(Boolean)
       .join("\n");
@@ -272,7 +278,14 @@ export async function processSingleBatchCase(params: {
     }
 
     if (draftPayload.fields) {
-      draftedFields = applyClinicalCommonSense(sortProgressFields(draftPayload.fields));
+      const existingRomField = session.fields.find((f) => isRomFieldLabel(f.label));
+      const preferredRomLabel = existingRomField ? normalizeRomLabel(existingRomField.label) : "ROM";
+      const withPreferredRom = draftPayload.fields.map((item) =>
+        isRomFieldLabel(item.label) && preferredRomLabel !== "ROM"
+          ? { ...item, label: preferredRomLabel }
+          : item,
+      );
+      draftedFields = applyClinicalCommonSense(sortProgressFields(withPreferredRom));
     }
   } catch (error) {
     onCaseUpdate?.({

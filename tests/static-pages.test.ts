@@ -21,6 +21,8 @@ import { preflightDocx } from "@/lib/docx/preflight";
 import { readLocalConfig } from "@/lib/config";
 import { assembleExerciseDocx } from "@/lib/exercise/assemble";
 import { createCustomExerciseBlockId } from "@/lib/exercise/types";
+import { buildTasksRequestUrl } from "@/lib/calendar/tasks";
+import { completeXaiChatJson } from "@/lib/xai/request";
 import { exportCaseFiles } from "@/lib/workspace/export-case";
 import { formatStrokePowerText, parseStrokePowerText } from "@/lib/workspace/stroke-power";
 
@@ -546,6 +548,73 @@ describe("assets pack zip parser and browser-safe docx export", () => {
       expect(exText).toContain("需有家人從旁陪同，站立時扶穩椅背");
       expect(exText).toContain("黃色橡筋");
       expect(exText).toContain("2LBS 沙包");
+    }
+  });
+
+  it("enforces HTTPS on remote API/bridge URLs, sanitizes slashes in DOCX filenames, and neutralizes {{ }} in remarks", async () => {
+    // 1. Rejects insecure http:// remote endpoints so API keys/tokens never leak in cleartext
+    await expect(
+      completeXaiChatJson({
+        endpoint: "http://evil.example.com/v1/chat/completions",
+        apiKey: "xai-demo",
+        options: { model: "grok-4.7", messages: [{ role: "user", content: "hi" }] },
+      }),
+    ).rejects.toThrow(/https:\/\//);
+
+    expect(() =>
+      buildTasksRequestUrl("http://evil.example.com/exec", { key: "secret", mode: "date", date: "2026-12-06" }),
+    ).toThrow(/https:\/\//);
+
+    // saveBrowserSettings also sanitizes non-HTTPS remote URLs
+    const memLocal = makeMemoryStorage();
+    const memSess = makeMemoryStorage();
+    const saved = saveBrowserSettings(
+      {
+        ...defaultBrowserSettings(),
+        xaiBaseUrl: "http://attacker.example/v1",
+        tasksUrl: "javascript:alert(1)",
+      },
+      memLocal,
+      memSess,
+    );
+    expect(saved.xaiBaseUrl).toBe("https://api.x.ai/v1");
+    expect(saved.tasksUrl).toBe("");
+
+    // 2. Sanitizes slashes/special chars in caseNumber and neutralizes {{ }} in customRemark without preflight false positives
+    const assembled = assembleExerciseDocx({
+      templates: [],
+      blocks: [],
+      items: [{ blockId: createCustomExerciseBlockId(), dose: "10次", laterality: "", description: "自訂練習" }],
+    });
+    const exported = exportCaseFiles({
+      facts: {
+        orgCode: "ELCHK",
+        categoryLetter: "A",
+        caseNumber: "26/990088",
+        name: "陳小明",
+        address: "",
+        date: "06/12/2026",
+        diagnosis: "",
+        surgeryDate: "",
+        side: "未指定",
+        weightBearing: "FWB",
+        assistance: "",
+        contraindications: "",
+      },
+      fields: [{ label: "C/O", content: "LL weakness" }],
+      config: readLocalConfig(null),
+      logoBytes: null,
+      template: assembled,
+      customRemark: "注意 {{扶穩椅背}}",
+      progressOnly: false,
+    });
+    expect(exported.ok).toBe(true);
+    if (exported.ok) {
+      for (const file of exported.files) {
+        expect(file.filename).not.toContain("/");
+        expect(file.filename).not.toContain("\\");
+        expect(file.filename).toContain("26-990088");
+      }
     }
   });
 });

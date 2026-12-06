@@ -81,6 +81,23 @@ function isAbortOrTimeoutError(error: unknown): boolean {
  * - Automatic fallback if the model rejects `reasoning_effort`
  * - Exponential backoff retry on transient `429` / `5xx` / timeout / network resets
  */
+function assertHttpsOrLocalUrl(rawUrl: string, label: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`${label}網址格式不正確`);
+  }
+  const isLocal =
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "[::1]";
+  if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLocal)) {
+    return parsed.toString();
+  }
+  throw new Error(`${label}必須使用 https:// 安全加密連線`);
+}
+
 export async function completeXaiChatJson(config: XaiChatCompletionConfig): Promise<string> {
   const {
     endpoint,
@@ -92,6 +109,7 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
     baseBackoffMs = 600,
     taskLabel = "AI 生成",
   } = config;
+  const safeEndpoint = assertHttpsOrLocalUrl(endpoint, "AI 伺服器");
 
   let includeReasoning = Boolean(options.reasoningEffort);
   let transientAttempt = 0;
@@ -102,7 +120,7 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
 
     let response: Response;
     try {
-      response = await fetchImpl(endpoint, {
+      response = await fetchImpl(safeEndpoint, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,

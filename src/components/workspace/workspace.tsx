@@ -785,7 +785,41 @@ export function Workspace() {
   }
 
   function clearMultiSelection() {
+    const idsToPurge = new Set(selectedCaseIds);
+    const activeWasSelected = idsToPurge.has(activeCaseIdRef.current);
     setSelectedCaseIds([]);
+
+    if (activeWasSelected) {
+      const freshManual = createManualCaseSession({
+        dottedDate: isoToDotted(calendarDate) || todayInHongKong().dotted,
+        labels,
+      });
+      const nextSessions: Record<string, CaseSession> = { ...sessionsByIdRef.current };
+      for (const id of idsToPurge) delete nextSessions[id];
+      nextSessions[freshManual.id] = freshManual;
+      sessionsByIdRef.current = nextSessions;
+      setSessionsById((prev) => {
+        const updated = { ...prev };
+        for (const id of idsToPurge) delete updated[id];
+        updated[freshManual.id] = freshManual;
+        return updated;
+      });
+      setStrokePowerOpenCaseId(null);
+      setEditingDescIndex(null);
+      setPasteMode(false);
+      setFactsOpen(false);
+      setCopiedHint("");
+      hydrateEditorFromSession(freshManual);
+    } else {
+      const nextSessions: Record<string, CaseSession> = { ...sessionsByIdRef.current };
+      for (const id of idsToPurge) delete nextSessions[id];
+      sessionsByIdRef.current = nextSessions;
+      setSessionsById((prev) => {
+        const updated = { ...prev };
+        for (const id of idsToPurge) delete updated[id];
+        return updated;
+      });
+    }
   }
 
   function removeCaseFromQueue(caseId: string) {

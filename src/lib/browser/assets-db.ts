@@ -64,8 +64,15 @@ function leafName(zipPath: string): string {
  * Pure parser for `physiodoc-assets.zip` (works in both Browser and Node tests).
  * Deliberately ignores any `paired-cases.json` or `.env*` files if accidentally included.
  */
+const MAX_ASSET_ZIP_ENTRIES = 500;
+const MAX_ASSET_ZIP_UNCOMPRESSED_BYTES = 250 * 1024 * 1024; // 250 MB
+
 export function parseAssetsPackZip(zipBytes: Uint8Array): ParsedAssetsPack {
   const zip = new PizZip(zipBytes);
+  const rawNames = Object.keys(zip.files);
+  if (rawNames.length > MAX_ASSET_ZIP_ENTRIES) {
+    throw new Error(`資產包內檔案數量過多（超過 ${MAX_ASSET_ZIP_ENTRIES} 個項目），已拒絕載入`);
+  }
   let catalog: ExerciseCatalog | null = null;
   let logoBytes: Uint8Array | null = null;
   let config: LocalConfig | null = null;
@@ -73,7 +80,14 @@ export function parseAssetsPackZip(zipBytes: Uint8Array): ParsedAssetsPack {
   const templatesMeta: Record<string, TemplateMetaFile> = {};
   let totalBytes = 0;
 
-  for (const rawName of Object.keys(zip.files)) {
+  const checkTotalSize = (addedBytes: number) => {
+    totalBytes += addedBytes;
+    if (totalBytes > MAX_ASSET_ZIP_UNCOMPRESSED_BYTES) {
+      throw new Error("資產包解壓後總容量超過 250MB 安全上限，已拒絕載入");
+    }
+  };
+
+  for (const rawName of rawNames) {
     const entry = zip.files[rawName];
     if (!entry || entry.dir) continue;
     const norm = normalizeZipPath(rawName);
@@ -105,14 +119,16 @@ export function parseAssetsPackZip(zipBytes: Uint8Array): ParsedAssetsPack {
 
     if (baseLower === "progress-logo.jpeg" || baseLower === "progress-logo.jpg" || baseLower === "progress-logo.png") {
       logoBytes = new Uint8Array(entry.asUint8Array());
-      totalBytes += logoBytes.byteLength;
+      checkTotalSize(logoBytes.byteLength);
       continue;
     }
 
     if ((lower.startsWith("templates/") || lower.includes("/templates/")) && baseLower.endsWith(".docx")) {
+      const safeBase = base.replace(/[\\/:*?"<>|]+/g, "-").trim();
+      if (!safeBase || safeBase.includes("..")) continue;
       const bytes = new Uint8Array(entry.asUint8Array());
-      templates.push({ fileName: base, bytes });
-      totalBytes += bytes.byteLength;
+      checkTotalSize(bytes.byteLength);
+      templates.push({ fileName: safeBase, bytes });
       continue;
     }
 

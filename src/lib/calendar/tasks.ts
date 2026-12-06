@@ -107,7 +107,19 @@ export function buildTasksRequestUrl(
   baseUrl: string,
   params: { key?: string; mode: "date" | "all"; date?: string },
 ): string {
-  const parsed = new URL(baseUrl);
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error("日曆橋接網址格式不正確");
+  }
+  const isLocal =
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "[::1]";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
+    throw new Error("日曆橋接網址必須使用 https:// 安全加密連線");
+  }
   if (params.key && !parsed.searchParams.has("key")) {
     parsed.searchParams.set("key", params.key);
   }

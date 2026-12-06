@@ -78,6 +78,24 @@ function normalizeStorageMode(value: unknown): SecretStorageMode {
   return value === "session" ? "session" : "local";
 }
 
+function sanitizeSafeRemoteUrl(raw: string | undefined, fallback: string): string {
+  const clean = (raw ?? "").trim();
+  if (!clean) return fallback;
+  try {
+    const parsed = new URL(clean);
+    const isLocal =
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "[::1]";
+    if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLocal)) {
+      return clean;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function loadBrowserSettings(
   local: Storage | undefined = typeof window !== "undefined" ? window.localStorage : undefined,
   session: Storage | undefined = typeof window !== "undefined" ? window.sessionStorage : undefined,
@@ -107,10 +125,10 @@ export function loadBrowserSettings(
 
   return {
     config: readLocalConfig(general.config ? JSON.stringify(general.config) : null),
-    xaiBaseUrl:
-      typeof general.xaiBaseUrl === "string" && general.xaiBaseUrl.trim()
-        ? general.xaiBaseUrl.trim()
-        : defaults.xaiBaseUrl,
+    xaiBaseUrl: sanitizeSafeRemoteUrl(
+      typeof general.xaiBaseUrl === "string" ? general.xaiBaseUrl : undefined,
+      defaults.xaiBaseUrl,
+    ),
     xaiModel:
       typeof general.xaiModel === "string" && general.xaiModel.trim()
         ? general.xaiModel.trim()
@@ -119,7 +137,7 @@ export function loadBrowserSettings(
       general.xaiReasoningEffort !== undefined
         ? normalizeReasoning(general.xaiReasoningEffort)
         : defaults.xaiReasoningEffort,
-    tasksUrl: typeof general.tasksUrl === "string" ? general.tasksUrl.trim() : "",
+    tasksUrl: sanitizeSafeRemoteUrl(typeof general.tasksUrl === "string" ? general.tasksUrl : undefined, ""),
     xaiApiKey: typeof secrets.xaiApiKey === "string" ? secrets.xaiApiKey.trim() : "",
     tasksKey: typeof secrets.tasksKey === "string" ? secrets.tasksKey.trim() : "",
     secretStorage,
@@ -134,10 +152,10 @@ export function saveBrowserSettings(
   const normalized: BrowserSettings = {
     config: readLocalConfig(JSON.stringify(next.config)),
     xaiApiKey: next.xaiApiKey.trim(),
-    xaiBaseUrl: next.xaiBaseUrl.trim() || "https://api.x.ai/v1",
+    xaiBaseUrl: sanitizeSafeRemoteUrl(next.xaiBaseUrl, "https://api.x.ai/v1"),
     xaiModel: next.xaiModel.trim() || "grok-4.7",
     xaiReasoningEffort: normalizeReasoning(next.xaiReasoningEffort),
-    tasksUrl: next.tasksUrl.trim(),
+    tasksUrl: sanitizeSafeRemoteUrl(next.tasksUrl, ""),
     tasksKey: next.tasksKey.trim(),
     secretStorage: normalizeStorageMode(next.secretStorage),
   };

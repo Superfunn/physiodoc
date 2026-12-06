@@ -294,10 +294,14 @@ describe("Simultaneous batch AI runner with concurrency & HBT refused rule", () 
       message: "xAI 連線逾時",
     });
 
-    // Prompt clipboard fallback builder formats all selected cases cleanly
+    // Prompt clipboard fallback builder masks patient PII (names, case numbers, addresses) cleanly
     const prompt = buildClipboardPromptForCases([caseNormal, caseRefused], TEST_LABELS);
-    expect(prompt).toContain("26000101S 陳伯");
-    expect(prompt).toContain("26000102S 黃婆婆");
+    expect(prompt).toContain("### 個案 1");
+    expect(prompt).toContain("### 個案 2");
+    expect(prompt).not.toContain("26000101S");
+    expect(prompt).not.toContain("陳伯");
+    expect(prompt).not.toContain("26000102S");
+    expect(prompt).not.toContain("黃婆婆");
   });
 
   it("defaults to concurrency = 4 and automatically advances queued cases #5 and #6 to ready as soon as slots open", async () => {

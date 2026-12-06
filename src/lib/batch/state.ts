@@ -443,19 +443,33 @@ export function saveBatchStateToStorage(
   },
   storage?: Pick<Storage, "setItem">,
 ): void {
-  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
+  const target = storage ?? (typeof window !== "undefined" ? window.sessionStorage : undefined);
   if (!target) return;
+  if (!storage && typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
   try {
     target.setItem(STORAGE_KEY, serializeBatchState(input));
   } catch {
-    // Ignore quota errors on local storage
+    // Ignore quota errors on session storage
   }
 }
 
 export function loadBatchStateFromStorage(
   storage?: Pick<Storage, "getItem">,
 ): ReturnType<typeof deserializeBatchState> {
-  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
+  if (!storage && typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  const target = storage ?? (typeof window !== "undefined" ? window.sessionStorage : undefined);
   if (!target) return null;
   try {
     return deserializeBatchState(target.getItem(STORAGE_KEY));

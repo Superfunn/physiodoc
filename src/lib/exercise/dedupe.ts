@@ -512,7 +512,7 @@ export function scoreCanonicalExerciseBlock(block: DeduplicableExerciseBlock): n
       0,
       ...webImgs.map((img) => (img.pixelWidth ?? 0) * (img.pixelHeight ?? 0)),
     );
-    score += Math.min(40, Math.round(maxPixels / 25000));
+    score += Math.min(60, Math.round(maxPixels / 7500));
   }
   // Penalize patient-specific notes leaked from individual case templates
   if (/只做[左右]|[左右][邊側](?:主動|被動|需協助)|不用去到太高|留意長者表情|訓係到做/.test(block.extractedText)) {

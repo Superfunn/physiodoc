@@ -604,10 +604,22 @@ function detectLogoFormat(bytes: BinaryBytes): { extension: string; contentType:
   return { extension: "jpeg", contentType: "image/jpeg" };
 }
 
+export function sanitizeDocxFilenameSegment(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, "");
+}
+
 export function progressFilename(input: { caseNumber?: string; name?: string; date: string }): string {
-  const cleanName = sanitizePatientNameOnly(input.name ?? "");
-  if (input.caseNumber && cleanName) return `${input.caseNumber} ${cleanName} Progress ${input.date}.docx`;
-  return `Progress ${input.date}.docx`;
+  const cleanCase = sanitizeDocxFilenameSegment(input.caseNumber ?? "");
+  const cleanName = sanitizeDocxFilenameSegment(sanitizePatientNameOnly(input.name ?? ""));
+  const cleanDate = sanitizeDocxFilenameSegment(input.date) || "undated";
+  if (cleanCase && cleanName) return `${cleanCase} ${cleanName} Progress ${cleanDate}.docx`;
+  return `Progress ${cleanDate}.docx`;
 }
 
 export function skillExampleLines(markdown: string | null | undefined): string[] {
