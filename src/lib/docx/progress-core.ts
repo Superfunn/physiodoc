@@ -135,14 +135,24 @@ type OrderedSlot = {
   render: (val: string, premorbidSpelling: string) => string[];
 };
 
+export function formatLivingSituation(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/[\u4e00-\u9fff]/.test(trimmed)) return trimmed;
+  const deduped = trimmed.replace(/^(?:live\s+)+(?:lives|living|live)\b/i, "Live");
+  if (/^(?:live|lives|living)\b/i.test(deduped)) {
+    return deduped.replace(/^(?:live|lives|living)\b/i, "Live");
+  }
+  return `Live ${deduped}`;
+}
+
 const CANONICAL_SLOTS: OrderedSlot[] = [
   {
     key: "living",
     spacerAfter: true,
     render: (val) => {
       if (!val) return [""];
-      if (/^live\b/i.test(val) || /[\u4e00-\u9fff]/.test(val)) return [val];
-      return [`Live ${val}`];
+      return [formatLivingSituation(val)];
     },
   },
   {

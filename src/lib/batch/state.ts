@@ -25,6 +25,7 @@ export type CasePlanItem = {
   dose: string;
   blockId?: string;
   laterality?: "" | "L" | "R" | "Bilateral";
+  description?: string;
 };
 
 export type CaseExercisePlan = {

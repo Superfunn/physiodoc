@@ -1,5 +1,6 @@
 import PizZip from "pizzip";
 import { sanitizePatientNameOnly } from "@/lib/calendar/title";
+import { formatLivingSituation } from "@/lib/docx/progress-core";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { detectPendingPlaceholders } from "@/lib/workspace/progress-options";
 import { sortProgressFields } from "@/lib/workspace/progress-order";
@@ -91,8 +92,7 @@ export function formatCaseProgressText(
 
     if (norm === "居住情況" || norm.startsWith("live")) {
       if (val) {
-        const formatted = /^live\b/i.test(val) || /[\u4e00-\u9fff]/.test(val) ? val : `Live ${val}`;
-        bodyLines.push(formatted, "");
+        bodyLines.push(formatLivingSituation(val), "");
       }
       continue;
     }
@@ -360,7 +360,12 @@ export type ExportCasePayload = {
   fields: Array<{ label: string; content: string }>;
   templateFile?: string | null;
   exerciseItems?: Array<{ name: string; dose: string }>;
-  exerciseBlocks?: Array<{ blockId: string; dose: string; laterality: "" | "L" | "R" | "Bilateral" }>;
+  exerciseBlocks?: Array<{
+    blockId: string;
+    dose: string;
+    laterality: "" | "L" | "R" | "Bilateral";
+    description?: string;
+  }>;
   equipment?: { bandColor: string; sandbagWeight: string };
   acknowledgeConflict?: boolean;
   progressOnly?: boolean;
@@ -421,7 +426,14 @@ export async function bundleBatchProductsZip(params: {
       ? []
       : (session.exercisePlan?.items ?? []).flatMap((item) =>
           item.blockId
-            ? [{ blockId: item.blockId, dose: item.dose, laterality: item.laterality ?? "" }]
+            ? [
+                {
+                  blockId: item.blockId,
+                  dose: item.dose,
+                  laterality: item.laterality ?? "",
+                  ...(item.description !== undefined ? { description: item.description } : {}),
+                },
+              ]
             : [],
         );
 

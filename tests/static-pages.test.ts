@@ -14,8 +14,10 @@ import {
   saveBrowserSettings,
 } from "@/lib/browser/settings";
 import { baseDocx, buildProgressDocxCore } from "@/lib/docx/progress-core";
+import { visibleText } from "@/lib/docx/ooxml";
 import { preflightDocx } from "@/lib/docx/preflight";
 import { readLocalConfig } from "@/lib/config";
+import { assembleExerciseDocx } from "@/lib/exercise/assemble";
 import { exportCaseFiles } from "@/lib/workspace/export-case";
 
 function makeMemoryStorage(): Storage {
@@ -283,5 +285,60 @@ describe("assets pack zip parser and browser-safe docx export", () => {
     if (exported.ok) {
       expect(exported.files[0].filename).toBe("99008877 陳小明 Progress 06.12.2026.docx");
     }
+  });
+
+  it("applies custom clinician-edited exercise description in assembleExerciseDocx", () => {
+    const templateDocx = baseDocx(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>
+<w:tr><w:tc><w:p><w:r><w:t>次序</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>運動項目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>次數/時間</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>踢腿(坐)</w:t></w:r></w:p><w:p><w:r><w:t>原本範本說明維持10秒</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>左右各10次</w:t></w:r></w:p></w:tc></w:tr>
+</w:tbl></w:body></w:document>`,
+    ).generate({ type: "uint8array" });
+
+    const block = {
+      blockId: "1122334455667788",
+      sourceTemplate: "demo-ex.docx",
+      rowIndex: 0,
+      imageHashes: [],
+      extractedText: "踢腿(坐) 原本範本說明維持10秒",
+      displayName: "踢腿(坐)",
+      bodyPart: "膝",
+      lateralitySupport: true,
+    };
+
+    const customDocx = assembleExerciseDocx({
+      templates: [{ fileName: "demo-ex.docx", bytes: templateDocx }],
+      blocks: [block],
+      items: [
+        {
+          blockId: block.blockId,
+          dose: "右腳10次",
+          laterality: "R",
+          description: "踢腿(坐)\n改為右膝慢慢伸直，維持5秒，手扶穩椅邊。",
+        },
+      ],
+    });
+
+    const xml = new PizZip(customDocx).file("word/document.xml")?.asText() ?? "";
+    const text = visibleText(xml);
+    expect(text).toContain("改為右膝慢慢伸直，維持5秒，手扶穩椅邊。");
+    expect(text).not.toContain("原本範本說明維持10秒");
+    // First line keeps bold + underline heading style
+    expect(xml).toContain("<w:u w:val=\"single\"/>");
+  });
+
+  it("never produces duplicate 'Live lives' prefix for living situation in Progress docx", () => {
+    const docx = buildProgressDocxCore({
+      config: readLocalConfig(null),
+      name: "陳小明",
+      caseNumber: "99008877",
+      date: "04.12.2026",
+      fields: [{ label: "居住情況", content: "lives with wife; cared by wife" }],
+      logoBytes: null,
+    });
+    const text = visibleText(new PizZip(docx).file("word/document.xml")?.asText() ?? "");
+    expect(text).toContain("Live with wife; cared by wife");
+    expect(text).not.toContain("Live lives");
   });
 });

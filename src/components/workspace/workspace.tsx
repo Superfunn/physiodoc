@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Plus, RefreshCw, Sparkles, Upload } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, Sparkles, Upload } from "lucide-react";
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
@@ -170,12 +170,19 @@ export function Workspace() {
   const [matchOnly, setMatchOnly] = useState(false);
   const [exercisePlan, setExercisePlan] = useState<{
     fileName: string;
-    items: Array<{ name: string; dose: string; blockId?: string; laterality?: "" | "L" | "R" | "Bilateral" }>;
+    items: Array<{
+      name: string;
+      dose: string;
+      blockId?: string;
+      laterality?: "" | "L" | "R" | "Bilateral";
+      description?: string;
+    }>;
   } | null>(null);
   const [catalogBlocks, setCatalogBlocks] = useState<GalleryCatalogBlock[]>([]);
   const [catalogPairs, setCatalogPairs] = useState<CatalogPair[]>([]);
   const [galleryOpen, setGalleryOpen] = useState(true);
   const [replaceIndex, setReplaceIndex] = useState<number | null>(null);
+  const [editingDescIndex, setEditingDescIndex] = useState<number | null>(null);
   const [bandColor, setBandColor] = useState<BandColorChoice>("");
   const [sandbagWeight, setSandbagWeight] = useState<SandbagWeightChoice>("");
 
@@ -1052,12 +1059,22 @@ export function Workspace() {
     );
   }
 
-  function updatePlanItem(index: number, patch: { dose?: string; laterality?: "" | "L" | "R" | "Bilateral" }) {
+  function updatePlanItem(
+    index: number,
+    patch: { dose?: string; laterality?: "" | "L" | "R" | "Bilateral"; description?: string | undefined },
+  ) {
     setExercisePlan((current) =>
       current
         ? {
             ...current,
-            items: current.items.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)),
+            items: current.items.map((item, itemIndex) => {
+              if (itemIndex !== index) return item;
+              const merged = { ...item, ...patch };
+              if ("description" in patch && patch.description === undefined) {
+                delete merged.description;
+              }
+              return merged;
+            }),
           }
         : current,
     );
@@ -1074,6 +1091,7 @@ export function Workspace() {
       items.splice(next, 0, item);
       return { ...current, items };
     });
+    setEditingDescIndex(null);
     setDirty(true);
   }
 
@@ -1082,6 +1100,7 @@ export function Workspace() {
       current ? { ...current, items: current.items.filter((_, itemIndex) => itemIndex !== index) } : current,
     );
     if (replaceIndex === index) setReplaceIndex(null);
+    if (editingDescIndex === index) setEditingDescIndex(null);
     setDirty(true);
   }
 
@@ -1135,6 +1154,7 @@ export function Workspace() {
       return { ...current, items: nextItems };
     });
     setReplaceIndex(null);
+    setEditingDescIndex(null);
   }
 
   function applyWholeTemplate(templateName: string, mode: "replace" | "append") {
@@ -1186,6 +1206,7 @@ export function Workspace() {
       };
     });
     setReplaceIndex(null);
+    setEditingDescIndex(null);
   }
 
   async function saveMeta(
@@ -1221,7 +1242,16 @@ export function Workspace() {
     setBlocks([]);
     setBusy("檢查並產生 Word…");
     const blockItems = (exercisePlan?.items ?? []).flatMap((item) =>
-      item.blockId ? [{ blockId: item.blockId, dose: item.dose, laterality: item.laterality ?? "" }] : [],
+      item.blockId
+        ? [
+            {
+              blockId: item.blockId,
+              dose: item.dose,
+              laterality: item.laterality ?? "",
+              ...(item.description !== undefined ? { description: item.description } : {}),
+            },
+          ]
+        : [],
     );
     const legacyItems =
       !progressOnly && exercisePlan && exercisePlan.fileName === selectedFile && blockItems.length === 0
@@ -2790,96 +2820,183 @@ export function Workspace() {
                 {exercisePlan.items.map((item, index) => {
                   const meta = item.blockId ? blockById.get(item.blockId) : undefined;
                   const isReplacing = replaceIndex === index;
+                  const isEditingDesc = editingDescIndex === index;
+                  const hasCustomDesc = item.description !== undefined;
+                  const defaultDesc = formatDefaultEditableDescription(
+                    item.name,
+                    meta?.extractedText ?? "",
+                    { bandColor, sandbagWeight },
+                  );
+                  const displayedDesc = hasCustomDesc ? item.description ?? "" : defaultDesc;
+
                   return (
                     <div
                       key={`${item.blockId ?? item.name}-${index}`}
                       className={cn(
-                        "flex flex-wrap items-center gap-2 rounded-md border p-1.5 transition-colors sm:flex-nowrap",
+                        "rounded-md border p-1.5 transition-colors",
                         isReplacing ? "border-amber-500 bg-amber-50/50" : "border-border bg-muted/15",
                       )}
                     >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold">
-                        {index + 1}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold">
+                          {index + 1}
+                        </span>
 
-                      <ExerciseThumbnail
-                        blockId={item.blockId}
-                        images={meta?.images}
-                        title={item.name}
-                        cues={meta?.extractedText}
-                        defaultDose={meta?.defaultDose}
-                        size="md"
-                      />
-
-                      <div className="min-w-32 flex-1">
-                        <div className="font-semibold text-foreground">{item.name}</div>
-                        {meta?.extractedText && meta.extractedText !== item.name ? (
-                          <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
-                            {applyEquipmentToInstructionText(meta.extractedText, {
-                              bandColor,
-                              sandbagWeight,
-                            })}
-                          </p>
-                        ) : null}
-                        {meta?.templateLabel ? (
-                          <p className="mt-0.5 text-[10px] text-muted-foreground">
-                            來源：{meta.templateLabel}
-                          </p>
-                        ) : null}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Input
-                          className="h-7 w-36 bg-white text-xs"
-                          placeholder="次數／時間（例：左右各10次）"
-                          value={item.dose}
-                          onChange={(event) => updatePlanItem(index, { dose: event.target.value })}
+                        <ExerciseThumbnail
+                          blockId={item.blockId}
+                          images={meta?.images}
+                          title={item.name}
+                          cues={displayedDesc || meta?.extractedText}
+                          defaultDose={meta?.defaultDose}
+                          size="md"
                         />
-                        <select
-                          className="h-7 rounded border border-border bg-white px-1.5 text-xs"
-                          value={item.laterality ?? ""}
-                          onChange={(event) =>
-                            updatePlanItem(index, {
-                              laterality: event.target.value as "" | "L" | "R" | "Bilateral",
-                            })
-                          }
-                        >
-                          <option value="">不分側</option>
-                          <option value="L">左側</option>
-                          <option value="R">右側</option>
-                          <option value="Bilateral">雙側</option>
-                        </select>
-                        <Button
-                          size="sm"
-                          variant={isReplacing ? "default" : "outline"}
-                          onClick={() => {
-                            if (isReplacing) {
-                              setReplaceIndex(null);
-                            } else {
-                              setReplaceIndex(index);
-                              setGalleryOpen(true);
+
+                        <div className="min-w-32 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-foreground">{item.name}</span>
+                            {hasCustomDesc ? (
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900">
+                                已改說明
+                              </span>
+                            ) : null}
+                          </div>
+                          {displayedDesc ? (
+                            <button
+                              type="button"
+                              className="mt-0.5 block w-full text-left"
+                              onClick={() => {
+                                if (!hasCustomDesc) {
+                                  updatePlanItem(index, { description: defaultDesc });
+                                }
+                                setEditingDescIndex(isEditingDesc ? null : index);
+                              }}
+                              title="點擊修改這項運動在 Word 內的文字說明"
+                            >
+                              <p className="line-clamp-2 text-[11px] text-muted-foreground hover:text-foreground">
+                                {displayedDesc.replace(/\n+/g, " ")}
+                              </p>
+                            </button>
+                          ) : null}
+                          {meta?.templateLabel ? (
+                            <p className="mt-0.5 text-[10px] text-muted-foreground">
+                              來源：{meta.templateLabel}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Input
+                            className="h-7 w-36 bg-white text-xs"
+                            placeholder="次數／時間（例：左右各10次）"
+                            value={item.dose}
+                            onChange={(event) => updatePlanItem(index, { dose: event.target.value })}
+                          />
+                          <select
+                            className="h-7 rounded border border-border bg-white px-1.5 text-xs"
+                            value={item.laterality ?? ""}
+                            onChange={(event) =>
+                              updatePlanItem(index, {
+                                laterality: event.target.value as "" | "L" | "R" | "Bilateral",
+                              })
                             }
-                          }}
-                          title="從範本圖庫揀另一張運動圖替換此項"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          {isReplacing ? "取消" : "換圖"}
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => movePlanItem(index, -1)} disabled={index === 0}>
-                          上
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => movePlanItem(index, 1)}
-                          disabled={index === exercisePlan.items.length - 1}
-                        >
-                          下
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => removePlanItem(index)}>
-                          刪
-                        </Button>
+                          >
+                            <option value="">不分側</option>
+                            <option value="L">左側</option>
+                            <option value="R">右側</option>
+                            <option value="Bilateral">雙側</option>
+                          </select>
+                          {item.blockId ? (
+                            <Button
+                              size="sm"
+                              variant={isEditingDesc ? "default" : "outline"}
+                              onClick={() => {
+                                if (isEditingDesc) {
+                                  setEditingDescIndex(null);
+                                } else {
+                                  if (!hasCustomDesc) {
+                                    updatePlanItem(index, { description: defaultDesc });
+                                  }
+                                  setEditingDescIndex(index);
+                                }
+                              }}
+                              title="修改此項運動在 Word 內的文字說明"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              {isEditingDesc ? "收起" : "改說明"}
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant={isReplacing ? "default" : "outline"}
+                            onClick={() => {
+                              if (isReplacing) {
+                                setReplaceIndex(null);
+                              } else {
+                                setReplaceIndex(index);
+                                setGalleryOpen(true);
+                              }
+                            }}
+                            title="從範本圖庫揀另一張運動圖替換此項"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            {isReplacing ? "取消" : "換圖"}
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => movePlanItem(index, -1)} disabled={index === 0}>
+                            上
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => movePlanItem(index, 1)}
+                            disabled={index === exercisePlan.items.length - 1}
+                          >
+                            下
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => removePlanItem(index)}>
+                            刪
+                          </Button>
+                        </div>
                       </div>
+
+                      {isEditingDesc ? (
+                        <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                            <span>編輯 Word 運動說明（第 1 行為粗體底線標題，第 2 行起為動作步驟，匯出時將直接套用）：</span>
+                            <div className="flex gap-1.5">
+                              {hasCustomDesc ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={() => {
+                                    updatePlanItem(index, { description: undefined });
+                                    setEditingDescIndex(null);
+                                  }}
+                                >
+                                  還原預設
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() => setEditingDescIndex(null)}
+                              >
+                                完成
+                              </Button>
+                            </div>
+                          </div>
+                          <Textarea
+                            rows={3}
+                            className="bg-white text-xs leading-relaxed"
+                            placeholder="第 1 行為運動標題，第 2 行起為動作步驟與安全提示…"
+                            value={item.description ?? defaultDesc}
+                            onChange={(event) => updatePlanItem(index, { description: event.target.value })}
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -3241,6 +3358,22 @@ export function Workspace() {
       </Dialog>
     </main>
   );
+}
+
+function formatDefaultEditableDescription(
+  title: string,
+  rawExtractedText: string,
+  equipment: { bandColor: BandColorChoice; sandbagWeight: SandbagWeightChoice },
+): string {
+  const cleanTitle = title.trim();
+  const adjusted = applyEquipmentToInstructionText(rawExtractedText.trim(), equipment).trim();
+  if (!adjusted) return cleanTitle;
+  if (!cleanTitle || adjusted === cleanTitle) return adjusted;
+  if (adjusted.startsWith(cleanTitle)) {
+    const rest = adjusted.slice(cleanTitle.length).trim();
+    return rest ? `${cleanTitle}\n${rest}` : cleanTitle;
+  }
+  return `${cleanTitle}\n${adjusted}`;
 }
 
 function templateMismatch(

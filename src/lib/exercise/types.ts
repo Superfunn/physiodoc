@@ -37,4 +37,5 @@ export type ExercisePrescription = {
   blockId: string;
   dose: string;
   laterality: "" | "L" | "R" | "Bilateral";
+  description?: string;
 };

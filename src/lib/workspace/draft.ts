@@ -1,4 +1,5 @@
 import { readEnv, type EnvInput } from "@/lib/env/check";
+import { formatLivingSituation } from "@/lib/docx/progress-core";
 import { restoreTokens } from "@/lib/pii/mask";
 import { completeXaiChatJson, type ReasoningEffort } from "@/lib/xai/request";
 import type { PairedCase } from "@/lib/history/pair";
@@ -216,8 +217,12 @@ function retrievedExamples(cases: Array<{ consult: string; progress: Record<stri
 }
 
 function normalizeField(label: string, value: string): string {
-  if (/^power\b/i.test(label.trim())) {
+  const norm = label.trim().toLowerCase();
+  if (/^power\b/i.test(norm)) {
     return hasMmtGrade(value) ? value : "";
+  }
+  if ((norm === "居住情況" || norm.startsWith("live")) && value.trim()) {
+    return formatLivingSituation(value);
   }
   return sanitizeVagueTransferValue(label, value);
 }

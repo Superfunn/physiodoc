@@ -89,10 +89,13 @@ export function assembleExerciseDocx(input: {
 
     const cells = directBlocks(rowXml, "tc");
     const middleCells = cells.length >= 3 ? cells.slice(1, cells.length - 1) : cells;
-    const textParas = extractCellParagraphs(middleCells).map((p) => ({
-      ...p,
-      text: applyEquipmentToInstructionText(p.text, input.equipment),
-    }));
+    const textParas =
+      item.description !== undefined
+        ? buildCustomDescriptionParagraphs(item.description)
+        : extractCellParagraphs(middleCells).map((p) => ({
+            ...p,
+            text: applyEquipmentToInstructionText(p.text, input.equipment),
+          }));
     const fallbackDose = cells.length >= 2 ? visibleText(cells[cells.length - 1]).trim() : "";
     const resolvedDose = doseLine(item, block) || fallbackDose;
 
@@ -220,6 +223,21 @@ function defaultDimensionsFromImage(body: BinaryBytes | null): { cx: number; cy:
     }
   }
   return { cx: DEFAULT_DRAWING_CX, cy: DEFAULT_DRAWING_CY };
+}
+
+function buildCustomDescriptionParagraphs(raw: string): ExtractedParagraph[] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  if (lines.length === 1) {
+    return [{ text: lines[0], boldUnderline: false }];
+  }
+  return lines.map((text, idx) => ({
+    text,
+    boldUnderline: idx === 0,
+  }));
 }
 
 function extractCellParagraphs(middleCells: string[]): ExtractedParagraph[] {
