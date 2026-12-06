@@ -7,8 +7,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  classifySitToStandVariant,
   deduplicateExerciseBlocks,
   deduplicateWithinSingleTemplate,
+  formatExerciseBlockDisplayTitle,
   isMasterLibraryTemplate,
   isUnigymLibraryTemplate,
 } from "@/lib/exercise/dedupe";
@@ -166,11 +168,30 @@ export function TemplateExerciseGallery({
         existing.blocks.push(block);
       }
     }
+    const splitSitStandCards = buildGalleryCategoryState(blocks).cards.filter((card) => {
+      const v = classifySitToStandVariant(card.block);
+      return v === "unaided" || v === "frame";
+    });
+    const hasSplitSitStand =
+      splitSitStandCards.some((c) => classifySitToStandVariant(c.block) === "unaided") &&
+      splitSitStandCards.some((c) => classifySitToStandVariant(c.block) === "frame");
+
     return [...map.values()]
-      .map((group) => ({
-        ...group,
-        blocks: deduplicateWithinSingleTemplate(group.blocks),
-      }))
+      .map((group) => {
+        const cleaned = deduplicateWithinSingleTemplate(group.blocks).map((b) => {
+          const title = formatExerciseBlockDisplayTitle(b);
+          return title && title !== b.displayName ? { ...b, displayName: title } : b;
+        });
+        const expanded = hasSplitSitStand
+          ? cleaned.flatMap((b) =>
+              classifySitToStandVariant(b) === "combined" ? splitSitStandCards.map((c) => c.block) : [b],
+            )
+          : cleaned;
+        return {
+          ...group,
+          blocks: expanded,
+        };
+      })
       .sort(
         (a, b) =>
           templatePriority(b.sourceTemplate) - templatePriority(a.sourceTemplate) ||

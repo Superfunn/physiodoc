@@ -57,6 +57,100 @@ const EQUIPMENT_MARKERS: ReadonlyArray<{ tag: string; pattern: RegExp }> = [
   { tag: "bike", pattern: /單車/ },
 ];
 
+export type SitToStandVariant = "unaided" | "frame" | "combined";
+
+export const SIT_TO_STAND_FRAME_LABEL = "坐 <> 站 (助行架借力)";
+
+const SIT_TO_STAND_FRAME_HASHES = new Set([
+  "0809508d1d7d5683e7a5e07ea0270bf4f2d6598c1bf5435f5089fa17d39a65ca",
+  "2e9b76791a20bd34ddd243da9b585f248f63c2ebc24a7319b9d0b0c65d654133",
+  "8296510a8dcca3a4c6e1985b71bf5ecfaac8b5107f7f99c1568e280e4576dfb9",
+]);
+
+/**
+ * Classifies `坐 <> 站` blocks into clinically distinct variants:
+ * - `"unaided"`: standard unaided cartoon sit-to-stand
+ * - `"frame"`: sit-to-stand using a walking frame (for weaker / post-op patients)
+ * - `"combined"`: legacy master row containing both images in a single table row
+ */
+export function classifySitToStandVariant(
+  block: Pick<
+    DeduplicableExerciseBlock,
+    "blockId" | "displayName" | "extractedText" | "sourceTemplate" | "imageKey" | "imageHashes" | "images"
+  >,
+): SitToStandVariant | "" {
+  const titleKey = normalizeExerciseTitleKey(block.displayName || block.extractedText);
+  if (!/^坐\s*<>\s*站(?:\s*\(.*\))?$/.test(titleKey)) return "";
+
+  const combined = `${block.displayName} ${block.extractedText}`;
+  if (/助行架|扶架|frame|借力|較弱|weaker/i.test(combined)) return "frame";
+  if (/徒手|無助行架|unaided/i.test(combined)) return "unaided";
+
+  const hashes = extractBlockImageHashes(block);
+  const webImgs = (block.images ?? []).filter((img) => img.webSupported !== false);
+  const hasMultipleImages = hashes.length >= 2 || webImgs.length >= 2;
+  if (hasMultipleImages) {
+    const hasFrameHash = hashes.some((h) => SIT_TO_STAND_FRAME_HASHES.has(h));
+    const hasBothRatios =
+      webImgs.some((im) => im.pixelWidth && im.pixelHeight && im.pixelWidth / im.pixelHeight < 1.4) &&
+      webImgs.some((im) => im.pixelWidth && im.pixelHeight && im.pixelWidth / im.pixelHeight >= 1.45);
+    if (hasFrameHash || hasBothRatios) {
+      return "combined";
+    }
+  }
+
+  if (hashes.some((h) => SIT_TO_STAND_FRAME_HASHES.has(h))) {
+    return "frame";
+  }
+  if (webImgs.length === 1 && webImgs[0].pixelWidth && webImgs[0].pixelHeight) {
+    return webImgs[0].pixelWidth / webImgs[0].pixelHeight >= 1.45 ? "frame" : "unaided";
+  }
+  if (/weaker|fracture|frame|助行架/i.test(block.sourceTemplate)) {
+    return "frame";
+  }
+  return "unaided";
+}
+
+export function formatExerciseBlockDisplayTitle(
+  block: Pick<
+    DeduplicableExerciseBlock,
+    "blockId" | "displayName" | "extractedText" | "sourceTemplate" | "imageKey" | "imageHashes" | "images"
+  >,
+): string {
+  const formatted = formatCanonicalExerciseTitle(block.displayName || block.extractedText);
+  if (classifySitToStandVariant(block) === "frame" && normalizeExerciseTitleKey(formatted) === "坐 <> 站") {
+    return SIT_TO_STAND_FRAME_LABEL;
+  }
+  return formatted;
+}
+
+export function prepareCatalogBlocksForPlanner<
+  T extends Pick<
+    DeduplicableExerciseBlock,
+    "blockId" | "displayName" | "extractedText" | "sourceTemplate" | "imageKey" | "imageHashes" | "images"
+  >,
+>(blocks: readonly T[]): Array<{ blockId: string; displayName: string; sourceTemplate: string }> {
+  const hasUnaided = blocks.some((b) => classifySitToStandVariant(b) === "unaided");
+  const hasFrame = blocks.some((b) => classifySitToStandVariant(b) === "frame");
+  const filtered =
+    hasUnaided && hasFrame ? blocks.filter((b) => classifySitToStandVariant(b) !== "combined") : blocks;
+  return filtered.map((block) => {
+    const variant = classifySitToStandVariant(block);
+    const baseName = formatExerciseBlockDisplayTitle(block) || block.displayName || block.extractedText;
+    const displayName =
+      variant === "frame"
+        ? "坐 <> 站 (助行架借力 / 較弱病人)"
+        : variant === "unaided"
+          ? "坐 <> 站 (無助行架)"
+          : baseName;
+    return {
+      blockId: block.blockId,
+      displayName,
+      sourceTemplate: block.sourceTemplate,
+    };
+  });
+}
+
 export function isMasterLibraryTemplate(sourceTemplate: string): boolean {
   const clean = sourceTemplate.trim();
   return clean.includes("運動圖總庫") || clean === "運動.docx";
@@ -304,6 +398,15 @@ export function areExercisesClinicallyDuplicate(
   const latB = extractLateralityTitleQualifier(titleKeyB);
   if (latA !== latB) return false;
 
+  // Guard 4: Keep unaided `坐 <> 站` and walking-frame `坐 <> 站 (助行架借力)` (for weaker patients) separate,
+  // while collapsing all blocks belonging to the same Sit-to-Stand variant cleanly.
+  const sitVariantA = classifySitToStandVariant(a);
+  const sitVariantB = classifySitToStandVariant(b);
+  if (sitVariantA || sitVariantB) {
+    if (sitVariantA !== sitVariantB) return false;
+    return sitVariantA === "unaided" || sitVariantA === "frame";
+  }
+
   // Case A: Exact or overlapping image hash (`[hash1, hash2]` vs `[hash2]`)
   if (hasOverlappingImageHashes(hashesA, hashesB)) {
     // Ensure equipment didn't fundamentally change (e.g. `沙包 Poor balance.docx` reusing TheraBand photo for sandbag ankle weights)
@@ -427,8 +530,19 @@ export function scoreCanonicalExerciseBlock(block: DeduplicableExerciseBlock): n
 export function deduplicateExerciseBlocks<T extends DeduplicableExerciseBlock>(
   blocks: readonly T[],
 ): Array<DeduplicatedExerciseGroup<T>> {
+  // When both standalone unaided and walking-frame `坐 <> 站` single-image blocks exist,
+  // exclude the combined 2-image master row so the gallery exposes 2 crisp 1-image options.
+  const hasUnaidedSitToStand = blocks.some((b) => classifySitToStandVariant(b) === "unaided");
+  const hasFrameSitToStand = blocks.some((b) => classifySitToStandVariant(b) === "frame");
+  const combinedSitToStandDose =
+    blocks.find((b) => classifySitToStandVariant(b) === "combined" && b.defaultDose?.trim())?.defaultDose?.trim() ?? "";
+  const effectiveBlocks =
+    hasUnaidedSitToStand && hasFrameSitToStand
+      ? blocks.filter((b) => classifySitToStandVariant(b) !== "combined")
+      : blocks;
+
   // Sort highest-scoring blocks (master library first, preserving master row order) so canonical anchors form first
-  const indexed = blocks.map((block, index) => ({
+  const indexed = effectiveBlocks.map((block, index) => ({
     block,
     index,
     score: scoreCanonicalExerciseBlock(block),
@@ -482,13 +596,23 @@ export function deduplicateExerciseBlocks<T extends DeduplicableExerciseBlock>(
     }
 
     if (bestGroupIdx < 0) {
-      const formattedTitle = formatCanonicalExerciseTitle(block.displayName || block.extractedText);
+      const formattedTitle = formatExerciseBlockDisplayTitle(block);
+      const sitVariant = classifySitToStandVariant(block);
+      const inheritedDose = !block.defaultDose && sitVariant && combinedSitToStandDose ? combinedSitToStandDose : block.defaultDose;
       const initialCategories = [blockCategory];
       if (block.bodyPart && block.bodyPart.trim() && !initialCategories.includes(block.bodyPart.trim())) {
         initialCategories.push(block.bodyPart.trim());
       }
+      const nextCanonical =
+        (formattedTitle && formattedTitle !== block.displayName) || inheritedDose !== block.defaultDose
+          ? {
+              ...block,
+              ...(formattedTitle ? { displayName: formattedTitle } : {}),
+              ...(inheritedDose !== undefined ? { defaultDose: inheritedDose } : {}),
+            }
+          : block;
       groups.push({
-        canonical: formattedTitle && formattedTitle !== block.displayName ? { ...block, displayName: formattedTitle } : block,
+        canonical: nextCanonical,
         canonicalScore: score,
         canonicalHashes: [...blockHashes],
         canonicalCore: blockCore,
@@ -521,9 +645,16 @@ export function deduplicateExerciseBlocks<T extends DeduplicableExerciseBlock>(
         }
       }
       if (score > target.canonicalScore) {
-        const formattedTitle = formatCanonicalExerciseTitle(block.displayName || block.extractedText);
+        const formattedTitle = formatExerciseBlockDisplayTitle(block);
+        const preservedDose = block.defaultDose || target.canonical.defaultDose;
         target.canonical =
-          formattedTitle && formattedTitle !== block.displayName ? { ...block, displayName: formattedTitle } : block;
+          (formattedTitle && formattedTitle !== block.displayName) || preservedDose !== block.defaultDose
+            ? {
+                ...block,
+                ...(formattedTitle ? { displayName: formattedTitle } : {}),
+                ...(preservedDose !== undefined ? { defaultDose: preservedDose } : {}),
+              }
+            : block;
         target.canonicalScore = score;
         target.normalizedTitle = formattedTitle || target.normalizedTitle;
       } else if (!target.canonical.defaultDose && block.defaultDose) {

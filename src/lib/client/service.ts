@@ -28,6 +28,7 @@ import { skillExampleLines } from "@/lib/docx/progress-core";
 import { exerciseNamesInDocx, type TemplateMetaFile } from "@/lib/docx/sanitize";
 import type { EnvInput } from "@/lib/env/check";
 import { assembleExerciseDocx } from "@/lib/exercise/assemble";
+import { prepareCatalogBlocksForPlanner } from "@/lib/exercise/dedupe";
 import type { EquipmentSelection } from "@/lib/exercise/equipment";
 import { isCustomExerciseBlockId, type ExerciseCatalog, type ExercisePrescription } from "@/lib/exercise/types";
 import { isStaticMode, withBasePath } from "@/lib/runtime/mode";
@@ -423,12 +424,7 @@ export async function requestClientExercisePlan(input: {
 
   const catalog = await getBrowserCatalog();
   const combinedSource = [input.note, input.progressText].filter(Boolean).join("\n");
-  const namedBlocks =
-    catalog?.blocks.map((block) => ({
-      blockId: block.blockId,
-      displayName: block.displayName || block.extractedText,
-      sourceTemplate: block.sourceTemplate,
-    })) ?? [];
+  const namedBlocks = catalog ? prepareCatalogBlocksForPlanner(catalog.blocks) : [];
 
   let exercises: string[] = [];
   if (namedBlocks.length === 0) {

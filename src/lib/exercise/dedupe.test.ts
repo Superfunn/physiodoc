@@ -8,11 +8,12 @@ import {
 } from "@/components/exercise/template-exercise-gallery";
 import {
   areExercisesClinicallyDuplicate,
+  classifySitToStandVariant,
   deduplicateExerciseBlocks,
   deduplicateWithinSingleTemplate,
   formatCanonicalExerciseTitle,
-  hasOverlappingImageHashes,
   normalizeExerciseTitleKey,
+  SIT_TO_STAND_FRAME_LABEL,
   type DeduplicableExerciseBlock,
 } from "@/lib/exercise/dedupe";
 
@@ -48,8 +49,8 @@ describe("exercise library & gallery deduplication", () => {
     );
   });
 
-  it("collapses `坐 <> 站` and `坐<> 站` across 運動圖總庫.docx and templates into a single canonical card", () => {
-    const masterSitToStand = makeBlock({
+  it("splits `坐 <> 站` into two options: unaided (`坐 <> 站`) vs walking frame (`坐 <> 站 (助行架借力)` for weaker patients)", () => {
+    const masterCombined = makeBlock({
       blockId: "master-sit-stand",
       displayName: "坐 <> 站",
       extractedText: "坐 <> 站 移到椅邊，腳尖不可超過膝頭，將上身重心向前移，慢慢站起身。",
@@ -57,57 +58,87 @@ describe("exercise library & gallery deduplication", () => {
       templateLabel: "運動圖總庫",
       bodyPart: "轉移",
       defaultDose: "重覆10次",
-      imageKey: "hash-sit|hash-stand",
-      imageHashes: ["hash-sit", "hash-stand"],
+      imageKey: "hash-sit-unaided|0809508d1d7d5683e7a5e07ea0270bf4f2d6598c1bf5435f5089fa17d39a65ca",
+      imageHashes: ["hash-sit-unaided", "0809508d1d7d5683e7a5e07ea0270bf4f2d6598c1bf5435f5089fa17d39a65ca"],
       images: [
-        { pixelWidth: 600, pixelHeight: 600, webSupported: true },
-        { pixelWidth: 600, pixelHeight: 600, webSupported: true },
+        { pixelWidth: 588, pixelHeight: 502, webSupported: true },
+        { pixelWidth: 937, pixelHeight: 488, webSupported: true },
       ],
     });
 
-    const templateSitToStandCropped = makeBlock({
-      blockId: "poor-balance-sit-stand",
-      displayName: "坐<> 站",
-      extractedText: "坐< > 站 移到椅邊，腳尖不可超過膝頭，將上身重心向前移，慢慢站起身，做10下。",
-      sourceTemplate: "Poor balance.docx",
-      templateLabel: "Poor balance",
+    const unaidedTemplate1 = makeBlock({
+      blockId: "fit-sit-stand",
+      displayName: "坐 <> 站",
+      extractedText: "坐 <> 站 移到椅邊，腳尖不可超過膝頭，將上身重心向前移，慢慢站起身。",
+      sourceTemplate: "Fit ex 5.docx",
+      templateLabel: "Fit ex 5",
       bodyPart: "轉移",
       defaultDose: "",
-      // Re-encoded composite image in template has a different SHA-256 hash
-      imageKey: "hash-composite-reencoded",
-      imageHashes: ["hash-composite-reencoded"],
-      images: [{ pixelWidth: 420, pixelHeight: 300, webSupported: true }],
+      imageKey: "hash-cartoon-1",
+      imageHashes: ["hash-cartoon-1"],
+      images: [{ pixelWidth: 402, pixelHeight: 342, webSupported: true }],
     });
 
-    const templatePartialHashOverlap = makeBlock({
-      blockId: "general-sit-stand",
+    const unaidedTemplate2 = makeBlock({
+      blockId: "sandbag-sit-stand",
+      displayName: "坐<> 站",
+      extractedText: "坐< > 站 移到椅邊，慢慢站起身。",
+      sourceTemplate: "沙包 ex.docx",
+      templateLabel: "沙包 ex",
+      bodyPart: "轉移",
+      imageKey: "hash-cartoon-1",
+      imageHashes: ["hash-cartoon-1"],
+      images: [{ pixelWidth: 402, pixelHeight: 342, webSupported: true }],
+    });
+
+    const frameTemplate1 = makeBlock({
+      blockId: "weaker-sit-stand",
+      displayName: "坐<> 站",
+      extractedText: "坐< > 站 移到椅邊，慢慢站起身。",
+      sourceTemplate: "Weaker and Walking ex.docx",
+      templateLabel: "Weaker and Walking ex",
+      bodyPart: "轉移",
+      imageKey: "2e9b76791a20bd34ddd243da9b585f248f63c2ebc24a7319b9d0b0c65d654133",
+      imageHashes: ["2e9b76791a20bd34ddd243da9b585f248f63c2ebc24a7319b9d0b0c65d654133"],
+      images: [{ pixelWidth: 937, pixelHeight: 488, webSupported: true }],
+    });
+
+    const frameTemplate2 = makeBlock({
+      blockId: "hip-sit-stand",
       displayName: "坐<>站",
       extractedText: "坐<>站 移到椅邊，慢慢站起身。",
-      sourceTemplate: "General.docx",
-      templateLabel: "General",
+      sourceTemplate: "Fracture hip fit.docx",
+      templateLabel: "Fracture hip fit",
       bodyPart: "轉移",
-      imageKey: "hash-stand",
-      imageHashes: ["hash-stand"],
+      imageKey: "0809508d1d7d5683e7a5e07ea0270bf4f2d6598c1bf5435f5089fa17d39a65ca",
+      imageHashes: ["0809508d1d7d5683e7a5e07ea0270bf4f2d6598c1bf5435f5089fa17d39a65ca"],
+      images: [{ pixelWidth: 937, pixelHeight: 488, webSupported: true }],
     });
 
-    expect(hasOverlappingImageHashes(["hash-sit", "hash-stand"], ["hash-stand"])).toBe(true);
-    expect(areExercisesClinicallyDuplicate(masterSitToStand, templateSitToStandCropped)).toBe(true);
-    expect(areExercisesClinicallyDuplicate(masterSitToStand, templatePartialHashOverlap)).toBe(true);
+    expect(classifySitToStandVariant(masterCombined)).toBe("combined");
+    expect(classifySitToStandVariant(unaidedTemplate1)).toBe("unaided");
+    expect(classifySitToStandVariant(frameTemplate1)).toBe("frame");
+    expect(areExercisesClinicallyDuplicate(unaidedTemplate1, unaidedTemplate2)).toBe(true);
+    expect(areExercisesClinicallyDuplicate(frameTemplate1, frameTemplate2)).toBe(true);
+    expect(areExercisesClinicallyDuplicate(unaidedTemplate1, frameTemplate1)).toBe(false);
 
     const deduped = deduplicateExerciseBlocks([
-      templateSitToStandCropped,
-      masterSitToStand,
-      templatePartialHashOverlap,
+      masterCombined,
+      unaidedTemplate1,
+      unaidedTemplate2,
+      frameTemplate1,
+      frameTemplate2,
     ]);
 
-    expect(deduped).toHaveLength(1);
-    expect(deduped[0].canonical.blockId).toBe("master-sit-stand");
-    expect(deduped[0].canonical.displayName).toBe("坐 <> 站");
-    expect(deduped[0].canonical.defaultDose).toBe("重覆10次");
-    expect(deduped[0].memberBlockIds).toEqual(
-      expect.arrayContaining(["master-sit-stand", "poor-balance-sit-stand", "general-sit-stand"]),
-    );
-    expect(deduped[0].templateLabels).toEqual(["運動圖總庫", "Poor balance", "General"]);
+    expect(deduped).toHaveLength(2);
+    const titles = deduped.map((g) => g.canonical.displayName);
+    expect(titles).toContain("坐 <> 站");
+    expect(titles).toContain(SIT_TO_STAND_FRAME_LABEL);
+    // Both cards inherit defaultDose from the master row and keep only 1 crisp image each
+    for (const group of deduped) {
+      expect(group.canonical.defaultDose).toBe("重覆10次");
+      expect(group.canonical.images).toHaveLength(1);
+    }
   });
 
   it("merges fullwidth/halfwidth parenthetical duplicates and strips patient-specific side overrides when choosing canonical", () => {
@@ -356,7 +387,7 @@ describe("exercise library & gallery deduplication", () => {
     expect(cleaned[0].displayName).toBe("坐 <> 站");
   });
 
-  it("verifies real exercise-catalog.json (when present locally) collapses `坐 <> 站` to 1 card and preserves all 4 `電療` sites", () => {
+  it("verifies real exercise-catalog.json (when present locally) splits `坐 <> 站` into unaided + frame cards and preserves all 4 `電療` sites", () => {
     const catalogPath = path.join(process.cwd(), "data", "local", "exercise-catalog.json");
     if (!fs.existsSync(catalogPath)) return;
 
@@ -375,13 +406,12 @@ describe("exercise library & gallery deduplication", () => {
 
     const groups = deduplicateExerciseBlocks(blocks);
 
-    // 1. `坐 <> 站` must appear once in the deduplicated library view
-    const sitToStandGroups = groups.filter(
-      (g) => normalizeExerciseTitleKey(g.canonical.displayName) === normalizeExerciseTitleKey("坐 <> 站"),
+    // 1. `坐 <> 站` splits into 2 separate single-image options: unaided vs walking-frame
+    const sitToStandGroups = groups.filter((g) => classifySitToStandVariant(g.canonical) !== "");
+    expect(sitToStandGroups).toHaveLength(2);
+    expect(sitToStandGroups.map((g) => g.canonical.displayName)).toEqual(
+      expect.arrayContaining(["坐 <> 站", SIT_TO_STAND_FRAME_LABEL]),
     );
-    expect(sitToStandGroups).toHaveLength(1);
-    expect(sitToStandGroups[0].canonical.displayName).toBe("坐 <> 站");
-    expect(sitToStandGroups[0].memberBlockIds.length).toBeGreaterThan(1);
 
     // 2. All present `電療(...)` body-site cards in 運動圖總庫.docx must remain separate
     const masterTens = blocks.filter(
@@ -392,8 +422,10 @@ describe("exercise library & gallery deduplication", () => {
       expect(dedupedTens.length).toBeGreaterThanOrEqual(4);
     }
 
-    // 3. Every master library block in 運動圖總庫.docx must be preserved (never falsely merged with another master block)
-    const masterBlocks = blocks.filter((b) => b.sourceTemplate === "運動圖總庫.docx");
+    // 3. Every non-combined master library block in 運動圖總庫.docx must be preserved
+    const masterBlocks = blocks.filter(
+      (b) => b.sourceTemplate === "運動圖總庫.docx" && classifySitToStandVariant(b) !== "combined",
+    );
     const canonicalIdsFromMaster = groups.filter((g) => g.canonical.sourceTemplate === "運動圖總庫.docx");
     expect(canonicalIdsFromMaster).toHaveLength(masterBlocks.length);
   });

@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { exerciseNamesInDocx } from "@/lib/docx/sanitize";
+import { prepareCatalogBlocksForPlanner } from "@/lib/exercise/dedupe";
 import type { ExerciseCatalog } from "@/lib/exercise/types";
 import type { PairedCase } from "@/lib/history/pair";
 import { guardLocal } from "@/lib/http/local-request";
@@ -39,11 +40,7 @@ export async function POST(request: Request) {
   const catalog = await readCatalog();
   const combinedSource = [body.note, body.progressText].filter(Boolean).join("\n");
   const similar = retrieveSimilarCases(combinedSource, await readPairedCases());
-  const namedBlocks = catalog?.blocks.map((block) => ({
-    blockId: block.blockId,
-    displayName: block.displayName || block.extractedText,
-    sourceTemplate: block.sourceTemplate,
-  })) ?? [];
+  const namedBlocks = catalog ? prepareCatalogBlocksForPlanner(catalog.blocks) : [];
   let exercises: string[] = [];
   if (namedBlocks.length === 0) {
     if (!body.templateFile) return Response.json({ items: [], error: "尚未有動作目錄。Progress 可以先下載。" });
