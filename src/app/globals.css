@@ -18,3 +18,8 @@ body {
   color: var(--color-foreground);
   font-family: var(--font-sans);
 }
+
+.date-input-with-icon::-webkit-calendar-picker-indicator {
+  display: none;
+  -webkit-appearance: none;
+}

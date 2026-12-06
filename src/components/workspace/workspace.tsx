@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Upload } from "lucide-react";
+import { AlertTriangle, Archive, Calendar, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Upload } from "lucide-react";
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
@@ -205,6 +205,7 @@ export function Workspace() {
   const [draftConfig, setDraftConfig] = useState<LocalConfig | null>(null);
   const [browserSettings, setBrowserSettings] = useState<BrowserSettings>(() => getClientBrowserSettings());
   const icsFileInputRef = useRef<HTMLInputElement | null>(null);
+  const calendarDateInputRef = useRef<HTMLInputElement | null>(null);
   const [maskOpen, setMaskOpen] = useState(false);
   const [pasteMode, setPasteMode] = useState(false);
   const [pasted, setPasted] = useState("");
@@ -1830,12 +1831,43 @@ export function Workspace() {
           <div className="rounded-md border border-border bg-card p-2">
             <div className="mb-1 flex flex-wrap items-center gap-1.5">
               <h2 className="text-sm font-semibold">當日日曆（可多選）</h2>
-              <Input
-                className="ml-auto h-7 w-34 text-xs"
-                type="date"
-                value={calendarDate}
-                onChange={(event) => setCalendarDate(event.target.value)}
-              />
+              <div className="relative ml-auto flex items-center">
+                <input
+                  ref={calendarDateInputRef}
+                  className="date-input-with-icon h-7 w-36 rounded-md border border-border bg-card pl-2 pr-7 text-xs outline-none focus-visible:outline-2 focus-visible:outline-primary"
+                  type="date"
+                  value={calendarDate}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    setCalendarDate(nextDate);
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+                      void refreshCalendar(nextDate);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label="選擇日曆日期"
+                  title="點擊開啟日曆揀選日期"
+                  onClick={() => {
+                    const el = calendarDateInputRef.current;
+                    if (!el) return;
+                    if (typeof el.showPicker === "function") {
+                      try {
+                        el.showPicker();
+                        return;
+                      } catch {
+                        // fallback below
+                      }
+                    }
+                    el.focus();
+                    el.click();
+                  }}
+                  className="absolute right-1 inline-flex h-5 w-5 items-center justify-center rounded text-slate-600 hover:bg-muted hover:text-foreground"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                </button>
+              </div>
               <Button size="sm" variant="outline" onClick={() => void refreshCalendar(calendarDate)}>
                 重新整理
               </Button>
