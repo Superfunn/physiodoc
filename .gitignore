@@ -1,0 +1,61 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files
+.env*
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# patient files and local runtime data
+local-data/
+data/local/
+raw-corpus/
+raw-templates/
+skills/physio-writing/SKILL.md.draft
+**/flagged-terms.txt
+**/*sanitize-report*
+office-bundle.zip
+physiodoc-assets.zip
+physiodoc-settings*.json
+.next-pages-api-stash/
+public/skill.md
+portable-office*
+*office-diagnostic.log
+*.docx
+*.pdf
+*.ics
+!test-fixtures/**/*.docx
+!test-fixtures/**/*.pdf
+!test-fixtures/**/*.ics

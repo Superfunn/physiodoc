@@ -1,0 +1,16 @@
+{
+  "facts": {
+    "side": "右",
+    "weightBearing": "FWB",
+    "maxPosture": "Standing",
+    "contraindicationTags": []
+  },
+  "meta": {
+    "fileName": "Good balance example.docx",
+    "exercises": ["左右各10次"],
+    "side": "Any",
+    "minWeightBearing": "FWB",
+    "minPosture": "Sitting",
+    "contraindicationTags": []
+  }
+}

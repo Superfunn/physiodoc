@@ -1,0 +1,171 @@
+export type ReasoningEffort = "low" | "medium";
+
+export type XaiRequestOptions = {
+  model: string;
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  reasoningEffort?: ReasoningEffort;
+  jsonSchema?: {
+    name: string;
+    schema: Record<string, unknown>;
+  };
+};
+
+export function buildChatBody(options: XaiRequestOptions, includeReasoning: boolean) {
+  const body: Record<string, unknown> = {
+    model: options.model,
+    messages: options.messages,
+  };
+  if (includeReasoning && options.reasoningEffort) {
+    body.reasoning_effort = options.reasoningEffort;
+  }
+  if (options.jsonSchema) {
+    body.response_format = {
+      type: "json_schema",
+      json_schema: {
+        name: options.jsonSchema.name,
+        schema: options.jsonSchema.schema,
+        strict: true,
+      },
+    };
+  }
+  return body;
+}
+
+export function shouldRetryWithoutReasoning(responseText: string): boolean {
+  return /reasoning[_ ]effort/i.test(responseText);
+}
+
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+export type XaiChatCompletionConfig = {
+  endpoint: string;
+  apiKey: string;
+  options: XaiRequestOptions;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxRetries?: number;
+  baseBackoffMs?: number;
+  taskLabel?: string;
+};
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const seconds = Number(headerValue.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(Math.round(seconds * 1000), 8_000);
+  }
+  return null;
+}
+
+function isAbortOrTimeoutError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return true;
+  }
+  if (error instanceof Error) {
+    return /timeout|timed out|aborted|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+      `${error.name} ${error.message}`,
+    );
+  }
+  return false;
+}
+
+/**
+ * Executes an xAI `/chat/completions` JSON request with:
+ * - Per-attempt timeout (`AbortController`, default 75s) so no worker slot ever hangs forever
+ * - Automatic fallback if the model rejects `reasoning_effort`
+ * - Exponential backoff retry on transient `429` / `5xx` / timeout / network resets
+ */
+export async function completeXaiChatJson(config: XaiChatCompletionConfig): Promise<string> {
+  const {
+    endpoint,
+    apiKey,
+    options,
+    fetchImpl = fetch,
+    timeoutMs = 75_000,
+    maxRetries = 2,
+    baseBackoffMs = 600,
+    taskLabel = "AI 生成",
+  } = config;
+
+  let includeReasoning = Boolean(options.reasoningEffort);
+  let transientAttempt = 0;
+
+  while (true) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error(`${taskLabel}連線逾時`)), timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(buildChatBody(options, includeReasoning)),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      if (isAbortOrTimeoutError(error) && transientAttempt < maxRetries) {
+        const delay = baseBackoffMs * Math.pow(2, transientAttempt);
+        transientAttempt += 1;
+        await sleep(delay);
+        continue;
+      }
+      if (isAbortOrTimeoutError(error)) {
+        throw new Error(`模型${taskLabel}逾時，請按重試`);
+      }
+      throw error;
+    }
+
+    let text = "";
+    try {
+      text = await response.text();
+    } catch (error) {
+      clearTimeout(timer);
+      if (isAbortOrTimeoutError(error) && transientAttempt < maxRetries) {
+        const delay = baseBackoffMs * Math.pow(2, transientAttempt);
+        transientAttempt += 1;
+        await sleep(delay);
+        continue;
+      }
+      throw new Error(`讀取模型${taskLabel}回應逾時`);
+    }
+    clearTimeout(timer);
+
+    if (!response.ok) {
+      if (includeReasoning && shouldRetryWithoutReasoning(text)) {
+        includeReasoning = false;
+        continue;
+      }
+      if (TRANSIENT_HTTP_STATUSES.has(response.status) && transientAttempt < maxRetries) {
+        const retryHeaderMs = parseRetryAfterMs(response.headers?.get?.("retry-after") ?? null);
+        const delay = retryHeaderMs ?? baseBackoffMs * Math.pow(2, transientAttempt);
+        transientAttempt += 1;
+        await sleep(delay);
+        continue;
+      }
+      throw new Error(`模型沒有完成${taskLabel}（HTTP ${response.status}）`);
+    }
+
+    const payload = JSON.parse(text) as { choices?: Array<{ message?: { content?: string } }> };
+    const content = payload.choices?.[0]?.message?.content;
+    if (!content) {
+      if (transientAttempt < maxRetries) {
+        const delay = baseBackoffMs * Math.pow(2, transientAttempt);
+        transientAttempt += 1;
+        await sleep(delay);
+        continue;
+      }
+      throw new Error("模型回傳是空的");
+    }
+    return content;
+  }
+}

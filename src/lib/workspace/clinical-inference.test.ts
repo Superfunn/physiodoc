@@ -1,0 +1,369 @@
+import { describe, expect, it } from "vitest";
+import PizZip from "pizzip";
+import { countPendingFields } from "@/lib/batch/state";
+import { formatCaseProgressText } from "@/lib/batch/bundle";
+import { visibleText } from "@/lib/docx/ooxml";
+import { buildProgressDocx } from "@/lib/docx/progress";
+import { cleanDefaultDose } from "@/lib/exercise/media";
+import {
+  applyClinicalCommonSense,
+  inferMfacFromMobility,
+  isParentFieldCoveredBySubitems,
+  isSubitemCoveredByParent,
+  sanitizeChiefComplaintValue,
+  sanitizeVagueTransferValue,
+} from "@/lib/workspace/clinical-inference";
+import { getPresetForField, toggleFieldOption } from "@/lib/workspace/progress-options";
+import { emptyFacts } from "@/lib/workspace/facts";
+import { calculateEmsTotal, interpretEmsScore, suggestEmsFromFields } from "@/lib/workspace/ems";
+
+describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", () => {
+  it("infers MFAC VI, Transfer independent, and Bed mobility independent for Charles's indoor quad walker case", () => {
+    const fields = [
+      { label: "C/O", content: "left foot swelling and pain" },
+      { label: "ROM", content: "" },
+      { label: "Power", content: "" },
+      { label: "Bed mobility", content: "" },
+      { label: "Transfer", content: "" },
+      { label: "Sitting<>Standing", content: "sit to stand as usual" },
+      { label: "Sitting balance", content: "" },
+      { label: "Standing balance", content: "poor" },
+      { label: "Walking", content: "" },
+      { label: "Indoor", content: "indoor walking with quad" },
+      { label: "Outdoor", content: "WC" },
+      { label: "MFAC", content: "" },
+      { label: "EMS", content: "" },
+      { label: "Mx", content: "" },
+      { label: "Walking aids suggestion", content: "borrow quad" },
+    ];
+
+    const resolved = applyClinicalCommonSense(fields);
+    const map = new Map(resolved.map((f) => [f.label, f.content]));
+
+    expect(map.get("MFAC")).toBe("VI");
+    expect(map.get("Transfer")).toBe("independent");
+    expect(map.get("Bed mobility")).toBe("independent");
+  });
+
+  it("distinguishes MFAC VII, V, IV, III, Sitter, and Lyer accurately and never overwrites explicit clinician entries", () => {
+    expect(
+      inferMfacFromMobility([
+        { label: "Indoor", content: "independent with stick" },
+        { label: "Outdoor", content: "independent with stick" },
+      ]),
+    ).toBe("VII");
+
+    expect(
+      inferMfacFromMobility([
+        { label: "Indoor", content: "SBA with quad" },
+        { label: "Outdoor", content: "WC" },
+      ]),
+    ).toBe("V");
+
+    expect(
+      inferMfacFromMobility([
+        { label: "Indoor", content: "1 mild A with frame" },
+        { label: "Outdoor", content: "WC" },
+      ]),
+    ).toBe("IV");
+
+    expect(
+      inferMfacFromMobility([
+        { label: "Indoor", content: "1 mod A with frame" },
+      ]),
+    ).toBe("III");
+
+    expect(
+      inferMfacFromMobility([
+        { label: "Indoor", content: "non-walker" },
+        { label: "Sitting balance", content: "sat" },
+      ]),
+    ).toBe("Sitter");
+
+    expect(
+      inferMfacFromMobility([
+        { label: "Bed mobility", content: "bedbound" },
+      ]),
+    ).toBe("Lyer");
+
+    // Never overwrite clinician's explicit assessment
+    const explicit = applyClinicalCommonSense([
+      { label: "Bed mobility", content: "1 mild A" },
+      { label: "Transfer", content: "SBA" },
+      { label: "Indoor", content: "indoor walking with quad" },
+      { label: "MFAC", content: "V" },
+    ]);
+    expect(explicit.find((f) => f.label === "MFAC")?.content).toBe("V");
+    expect(explicit.find((f) => f.label === "Transfer")?.content).toBe("SBA");
+    expect(explicit.find((f) => f.label === "Bed mobility")?.content).toBe("1 mild A");
+  });
+
+  it("calculates 7-item EMS (/20) and pre-suggests known items from Progress fields", () => {
+    const suggested = suggestEmsFromFields([
+      { label: "Bed mobility", content: "independent" },
+      { label: "Sitting<>Standing", content: "sit to stand as usual" },
+      { label: "Standing balance", content: "poor" },
+      { label: "Indoor", content: "indoor walking with quad" },
+    ]);
+
+    expect(suggested).toEqual({
+      lyingToSitting: 2,
+      sittingToLying: 2,
+      sittingToStanding: 2,
+      standing: 1,
+      gait: 2,
+    });
+
+    const full = calculateEmsTotal({
+      ...suggested,
+      timedWalk: 2,
+      functionalReach: 2,
+    });
+    expect(full).toEqual({
+      total: 13,
+      answeredCount: 7,
+      isComplete: true,
+      formatted: "13/20",
+    });
+    expect(interpretEmsScore(16)).toContain("14–20");
+    expect(interpretEmsScore(13)).toContain("10–13");
+    expect(interpretEmsScore(8)).toContain("0–9");
+    expect(
+      cleanDefaultDose("平衡訓練(站)手扶穩固物，後放椅子，左脚行前半步至一步，後踭貼着右脚脚尖，維持30秒 x 各3次"),
+    ).toBe("維持30秒 x 各3次");
+
+    // Split Standing balance (Static) + (Dynamic) clinical mapping to EMS item 4 (0–3)
+    expect(
+      suggestEmsFromFields([
+        { label: "Standing balance (Static)", content: "good" },
+        { label: "Standing balance (Dynamic)", content: "good" },
+      ]).standing,
+    ).toBe(3);
+
+    expect(
+      suggestEmsFromFields([
+        { label: "Standing balance (Static)", content: "good" },
+        { label: "Standing balance (Dynamic)", content: "fair" },
+      ]).standing,
+    ).toBe(2);
+
+    expect(
+      suggestEmsFromFields([
+        { label: "Standing balance (Static)", content: "fair" },
+        { label: "Standing balance (Dynamic)", content: "poor" },
+      ]).standing,
+    ).toBe(1);
+  });
+
+  it("sanitizes vague Transfer / Bed<>Chair / Sit<>Stand / Toilet / Bed mobility adjectives to [待確認] while preserving valid assistance grades", () => {
+    for (const vague of [
+      "difficult",
+      "with difficulty",
+      "very difficult",
+      "poor",
+      "hard",
+      "fair",
+      "weak",
+      "slow",
+      "need help",
+      "needs some help",
+      "not easy",
+      "轉移困難",
+      "需協助",
+    ]) {
+      const out = applyClinicalCommonSense([{ label: "Transfer", content: vague }]);
+      expect(out[0]?.content).toBe("[待確認: Transfer 協助人數及程度]");
+    }
+
+    const subFields = applyClinicalCommonSense([
+      { label: "Bed<> Chair", content: "difficult" },
+      { label: "Sitting<>Standing", content: "with difficulty" },
+      { label: "Toilet", content: "poor" },
+      { label: "Bed mobility", content: "need help" },
+    ]);
+    expect(subFields.map((f) => [f.label, f.content])).toEqual([
+      ["Bed<> Chair", "[待確認: 協助人數及程度]"],
+      ["Sitting<>Standing", "[待確認: 協助人數及程度]"],
+      ["Toilet", "[待確認: 協助人數及程度]"],
+      ["Bed mobility", "[待確認: 協助人數及程度]"],
+    ]);
+
+    // Does NOT falsely infer Bed mobility or Transfer as independent when a sub-field or Transfer is pending confirmation
+    const withPendingTransfer = applyClinicalCommonSense([
+      { label: "Bed mobility", content: "" },
+      { label: "Transfer", content: "difficult" },
+    ]);
+    expect(withPendingTransfer.find((f) => f.label === "Transfer")?.content).toBe(
+      "[待確認: Transfer 協助人數及程度]",
+    );
+    expect(withPendingTransfer.find((f) => f.label === "Bed mobility")?.content).toBe("");
+
+    // Valid clinical assistance levels and independent variants are 100% preserved
+    const validGrades = [
+      "independent",
+      "indep",
+      "independent with frame",
+      "modified independent with quad",
+      "supervision",
+      "SBA",
+      "CGA",
+      "1 min A",
+      "1 mild A",
+      "1 mild A with frame",
+      "1 mod A",
+      "1 mod A with frame",
+      "1 max A",
+      "2 mod A",
+      "2 max A",
+      "dependent with hoist",
+      "dependent with lifter",
+    ];
+    for (const valid of validGrades) {
+      expect(sanitizeVagueTransferValue("Transfer", valid)).toBe(valid);
+      const preserved = applyClinicalCommonSense([{ label: "Transfer", content: valid }]);
+      expect(preserved[0]?.content).toBe(valid);
+    }
+
+    // Balance / C/O fields still keep adjectives like "poor" or "fair" untouched
+    const balanceCheck = applyClinicalCommonSense([
+      { label: "Standing balance (Static)", content: "poor" },
+      { label: "Sitting balance (Dynamic)", content: "fair" },
+    ]);
+    expect(balanceCheck[0]?.content).toBe("poor");
+    expect(balanceCheck[1]?.content).toBe("fair");
+  });
+
+  it("enforces mutual exclusion between Bed mobility and Turning/Bridging: empty Bed mobility outputs title + 2 sub-items; filled Bed mobility omits Turning & Bridging", () => {
+    // 1. When Bed mobility HAS direct input -> keeps Bed mobility, clears Turning & Bridging, and omits sub-items from .docx/.txt
+    const withDirectBed = applyClinicalCommonSense([
+      { label: "Bed mobility", content: "independent" },
+      { label: "Turning", content: "1 mild A" },
+      { label: "Bridging", content: "independent" },
+    ]);
+    expect(withDirectBed.map((f) => [f.label, f.content])).toEqual([
+      ["Bed mobility", "independent"],
+      ["Turning", ""],
+      ["Bridging", ""],
+    ]);
+    expect(isSubitemCoveredByParent("Turning", withDirectBed)).toBe(true);
+    expect(isSubitemCoveredByParent("Bridging", withDirectBed)).toBe(true);
+    expect(countPendingFields(withDirectBed.map((f) => ({ ...f, evidenceSnippet: "" })))).toBe(0);
+
+    const directDocx = buildProgressDocx({
+      date: "30.11.2026",
+      fields: withDirectBed,
+    });
+    const directDocxText = visibleText(new PizZip(directDocx).file("word/document.xml")?.asText() ?? "");
+    expect(directDocxText).toContain("Bed mobility: independent");
+    expect(directDocxText).not.toContain("Turning");
+    expect(directDocxText).not.toContain("Bridging");
+
+    const directPlain = formatCaseProgressText({
+      facts: { ...emptyFacts("30.11.2026"), name: "陳大文", caseNumber: "26001S" },
+      fields: withDirectBed.map((f) => ({ ...f, evidenceSnippet: "" })),
+    });
+    expect(directPlain).toContain("Bed mobility: independent");
+    expect(directPlain).not.toContain("Turning");
+    expect(directPlain).not.toContain("Bridging");
+
+    // 2. When Bed mobility has NO input -> outputs "Bed mobility:" title AND both sub-items ("Turning: ..." and "Bridging: ...")
+    const fromWalkingWithSubs = applyClinicalCommonSense([
+      { label: "Bed mobility", content: "" },
+      { label: "Turning", content: "" },
+      { label: "Bridging", content: "" },
+      { label: "Indoor", content: "independent with stick" },
+    ]);
+    expect(fromWalkingWithSubs.find((f) => f.label === "Bed mobility")?.content).toBe("");
+    expect(fromWalkingWithSubs.find((f) => f.label === "Turning")?.content).toBe("independent");
+    expect(fromWalkingWithSubs.find((f) => f.label === "Bridging")?.content).toBe("independent");
+    expect(isParentFieldCoveredBySubitems("Bed mobility", fromWalkingWithSubs)).toBe(true);
+    expect(countPendingFields(fromWalkingWithSubs.map((f) => ({ ...f, evidenceSnippet: "" })))).toBe(0);
+
+    const subitemsDocx = buildProgressDocx({
+      date: "30.11.2026",
+      fields: fromWalkingWithSubs,
+    });
+    const subitemsDocxText = visibleText(new PizZip(subitemsDocx).file("word/document.xml")?.asText() ?? "");
+    expect(subitemsDocxText).toContain("Bed mobility:");
+    expect(subitemsDocxText).toContain("Turning: independent");
+    expect(subitemsDocxText).toContain("Bridging: independent");
+
+    const subitemsPlain = formatCaseProgressText({
+      facts: { ...emptyFacts("30.11.2026"), name: "陳大文", caseNumber: "26001S" },
+      fields: fromWalkingWithSubs.map((f) => ({ ...f, evidenceSnippet: "" })),
+    });
+    expect(subitemsPlain).toContain("Bed mobility:\nTurning: independent\nBridging: independent");
+
+    // 3. Completely blank Bed mobility + blank sub-items still outputs "Bed mobility:" + "Turning:" + "Bridging:"
+    const allBlankBedDocx = buildProgressDocx({
+      date: "30.11.2026",
+      fields: [
+        { label: "Bed mobility", content: "" },
+        { label: "Turning", content: "" },
+        { label: "Bridging", content: "" },
+      ],
+    });
+    const allBlankBedText = visibleText(new PizZip(allBlankBedDocx).file("word/document.xml")?.asText() ?? "");
+    expect(allBlankBedText).toContain("Bed mobility:");
+    expect(allBlankBedText).toContain("Turning:");
+    expect(allBlankBedText).toContain("Bridging:");
+  });
+
+  it("condenses multi-clause C/O to a single primary complaint (preferring LL weakness), routes pain scores to Pain, and configures C/O MC as single-select replace with LL weakness first", () => {
+    // 1. C/O MC config is single-select (additive: false, mode: "replace") with "LL weakness" first
+    const coPreset = getPresetForField("C/O");
+    expect(coPreset.additive).toBe(false);
+    expect(coPreset.mode).toBe("replace");
+    expect(coPreset.options[0]).toBe("LL weakness");
+    expect(coPreset.options).toEqual(
+      expect.arrayContaining([
+        "LL weakness",
+        "generalized weakness",
+        "poor balance",
+        "LBP",
+        "knee pain",
+        "shoulder pain",
+        "neck pain",
+        "nil",
+      ]),
+    );
+
+    // Single-select toggle replaces instead of appending with semicolons
+    const picked1 = toggleFieldOption("", "LL weakness", coPreset.additive);
+    expect(picked1).toBe("LL weakness");
+    const picked2 = toggleFieldOption(picked1, "LBP", coPreset.additive);
+    expect(picked2).toBe("LBP");
+
+    // 2. Deterministic sanitizer condenses multi-clause laundry list to "LL weakness" and preserves pain scores in Pain
+    const rawMultiClause = "LL weakness; knee pain (Lt 6/10, Rt 3/10); worried about fall at home";
+    expect(sanitizeChiefComplaintValue(rawMultiClause)).toEqual({
+      primaryComplaint: "LL weakness",
+      extractedPain: "knee pain (Lt 6/10, Rt 3/10)",
+    });
+
+    // When Pain field exists and is empty, displaced pain info fills Pain
+    const withEmptyPain = applyClinicalCommonSense([
+      { label: "C/O", content: rawMultiClause, evidenceSnippet: "雙腳無力，左膝痛6分右膝3分" },
+      { label: "Pain", content: "" },
+      { label: "ROM", content: "full" },
+    ]);
+    expect(withEmptyPain.find((f) => f.label === "C/O")?.content).toBe("LL weakness");
+    expect(withEmptyPain.find((f) => f.label === "Pain")?.content).toBe("knee pain (Lt 6/10, Rt 3/10)");
+
+    // When Pain field was not in the initial array, displaced pain info is preserved in a new Pain field right after C/O
+    const withoutPainField = applyClinicalCommonSense([
+      { label: "C/O", content: rawMultiClause },
+      { label: "ROM", content: "full" },
+    ]);
+    expect(withoutPainField.find((f) => f.label === "C/O")?.content).toBe("LL weakness");
+    expect(withoutPainField.find((f) => f.label === "Pain")?.content).toBe("knee pain (Lt 6/10, Rt 3/10)");
+
+    // Single primary pain complaint with inline/parenthetical VAS strips score from C/O into Pain
+    const singlePainWithScore = applyClinicalCommonSense([
+      { label: "C/O", content: "Rt knee pain (VAS 6/10); worried about stairs" },
+      { label: "Pain", content: "" },
+    ]);
+    expect(singlePainWithScore.find((f) => f.label === "C/O")?.content).toBe("Rt knee pain");
+    expect(singlePainWithScore.find((f) => f.label === "Pain")?.content).toBe("Rt knee pain (VAS 6/10)");
+  });
+});

@@ -1,0 +1,16 @@
+{
+  "facts": {
+    "side": "左",
+    "weightBearing": "NWB",
+    "maxPosture": "Sitting",
+    "contraindicationTags": []
+  },
+  "meta": {
+    "fileName": "Fracture hip example.docx",
+    "exercises": ["hip abduction", "左右各10次"],
+    "side": "L",
+    "minWeightBearing": "FWB",
+    "minPosture": "Standing",
+    "contraindicationTags": []
+  }
+}

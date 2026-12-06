@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: #f4f1ea;
+  --color-foreground: #1d1a16;
+  --color-card: #fffdf8;
+  --color-border: #ddd4c4;
+  --color-primary: #315744;
+  --color-primary-foreground: #f7f6f1;
+  --color-muted: #ece6db;
+  --color-muted-foreground: #655e54;
+  --color-destructive: #8d2f2f;
+  --font-sans: "Segoe UI", "PingFang HK", "Microsoft JhengHei", sans-serif;
+}
+
+body {
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+}

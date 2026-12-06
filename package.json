@@ -1,0 +1,52 @@
+{
+  "name": "physiodoc",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3847",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1 -p 3847",
+    "lint": "eslint",
+    "test": "vitest run",
+    "check:env": "tsx scripts/check-env.ts",
+    "extract:skill": "tsx scripts/extract-skill.ts",
+    "sanitize:templates": "tsx scripts/sanitize-templates.ts",
+    "onboard:data": "tsx scripts/onboard-data.ts",
+    "pack:office": "tsx scripts/pack-office.ts",
+    "pack:portable": "tsx scripts/build-portable-office.ts",
+    "pack:assets": "tsx scripts/pack-assets.ts",
+    "build:pages": "tsx scripts/build-pages.ts",
+    "build:exercise-catalog": "tsx scripts/build-exercise-catalog.ts",
+    "pair:history": "tsx scripts/pair-history.ts"
+  },
+  "dependencies": {
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-label": "^2.1.17",
+    "@radix-ui/react-slot": "^1.5.0",
+    "@xmldom/xmldom": "^0.9.12",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "docxtemplater": "^3.71.1",
+    "lucide-react": "^1.82.0",
+    "mammoth": "^1.13.0",
+    "next": "16.4.6",
+    "node-ical": "^0.27.7",
+    "pizzip": "^3.3.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tailwind-merge": "^3.7.1",
+    "unpdf": "^2.2.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "4.3.3",
+    "tsx": "^4.23.15",
+    "typescript": "^5",
+    "vitest": "^4.0.18"
+  }
+}

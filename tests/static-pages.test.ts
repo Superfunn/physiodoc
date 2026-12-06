@@ -1,0 +1,287 @@
+import PizZip from "pizzip";
+import { describe, expect, it } from "vitest";
+import { parseAssetsPackZip } from "@/lib/browser/assets-db";
+import {
+  inspectSettingsEnvelope,
+  parseSettingsImport,
+  serializeSettingsExport,
+} from "@/lib/browser/crypto";
+import { parseCalendarUploadForDate } from "@/lib/browser/ics";
+import {
+  clearBrowserSecrets,
+  defaultBrowserSettings,
+  loadBrowserSettings,
+  saveBrowserSettings,
+} from "@/lib/browser/settings";
+import { baseDocx, buildProgressDocxCore } from "@/lib/docx/progress-core";
+import { preflightDocx } from "@/lib/docx/preflight";
+import { readLocalConfig } from "@/lib/config";
+import { exportCaseFiles } from "@/lib/workspace/export-case";
+
+function makeMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+describe("browser settings storage", () => {
+  it("stores secrets in localStorage or sessionStorage and migrates cleanly when toggled", () => {
+    const local = makeMemoryStorage();
+    const session = makeMemoryStorage();
+
+    const base = defaultBrowserSettings();
+    saveBrowserSettings(
+      {
+        ...base,
+        config: { ...base.config, staffName: "PT Test", staffSignature: "PT Test" },
+        xaiApiKey: "xai-fictional-key-123",
+        tasksUrl: "https://script.google.com/macros/s/fake/exec",
+        tasksKey: "bridge-secret",
+        secretStorage: "local",
+      },
+      local,
+      session,
+    );
+
+    expect(loadBrowserSettings(local, session).xaiApiKey).toBe("xai-fictional-key-123");
+    expect(session.length).toBe(0);
+
+    // Switch to sessionStorage: localStorage must no longer retain secrets
+    saveBrowserSettings(
+      {
+        ...loadBrowserSettings(local, session),
+        secretStorage: "session",
+      },
+      local,
+      session,
+    );
+
+    expect(loadBrowserSettings(local, session).xaiApiKey).toBe("xai-fictional-key-123");
+    expect(loadBrowserSettings(local, makeMemoryStorage()).xaiApiKey).toBe("");
+
+    // Clear all secrets
+    const afterClear = clearBrowserSecrets(local, session);
+    expect(afterClear.xaiApiKey).toBe("");
+    expect(afterClear.tasksKey).toBe("");
+    expect(afterClear.config.staffSignature).toBe("PT Test");
+  });
+});
+
+describe("AES-256-GCM settings export/import", () => {
+  it("encrypts and decrypts settings with passphrase and rejects wrong passphrase", async () => {
+    const settings = {
+      ...defaultBrowserSettings(),
+      config: {
+        progressTitle: "個案記錄表 (物理治療)",
+        staffName: "Demo PT",
+        staffSignature: "Demo PT",
+        premorbidSpelling: "Premobid" as const,
+      },
+      xaiApiKey: "xai-demo-secret-token",
+      tasksUrl: "https://script.google.com/macros/s/demo/exec",
+      tasksKey: "demo-tasks-key",
+    };
+
+    const envelope = await serializeSettingsExport({
+      settings,
+      includeSecrets: true,
+      passphrase: "my-strong-passphrase",
+    });
+
+    expect(envelope.encrypted).toBe(true);
+    const serialized = JSON.stringify(envelope);
+    expect(serialized).not.toContain("xai-demo-secret-token");
+    expect(serialized).not.toContain("demo-tasks-key");
+
+    const inspected = inspectSettingsEnvelope(serialized);
+    expect(inspected.encrypted).toBe(true);
+    expect(inspected.includesSecrets).toBe(true);
+
+    const restored = await parseSettingsImport(serialized, "my-strong-passphrase");
+    expect(restored.data.xaiApiKey).toBe("xai-demo-secret-token");
+    expect(restored.data.tasksKey).toBe("demo-tasks-key");
+    expect(restored.data.config.staffSignature).toBe("Demo PT");
+
+    await expect(parseSettingsImport(serialized, "wrong-passphrase")).rejects.toThrow("口令不正確");
+  });
+
+  it("omits API keys and bridge URL when includeSecrets is false", async () => {
+    const settings = {
+      ...defaultBrowserSettings(),
+      xaiApiKey: "xai-must-not-export",
+      tasksUrl: "https://script.google.com/macros/s/private/exec",
+      tasksKey: "secret-key",
+    };
+
+    const envelope = await serializeSettingsExport({
+      settings,
+      includeSecrets: false,
+    });
+
+    expect(envelope.encrypted).toBe(false);
+    const text = JSON.stringify(envelope);
+    expect(text).not.toContain("xai-must-not-export");
+    expect(text).not.toContain("secret-key");
+    expect(text).not.toContain("script.google.com");
+  });
+});
+
+describe("browser ICS & Tasks upload parser", () => {
+  it("parses single, recurring, and overridden VEVENTs for a Hong Kong date", () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:ev-single",
+      "DTSTART;TZID=Asia/Hong_Kong:20261207T100000",
+      "SUMMARY:ELCHK A 99001122 陳小明* 屯門虛擬邨1座",
+      "DESCRIPTION:上落樓梯穩陣\\n室內用四腳叉行",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:ev-weekly",
+      "DTSTART;TZID=Asia/Hong_Kong:20261130T143000",
+      "RRULE:FREQ=WEEKLY;COUNT=3",
+      "SUMMARY:ELCHK B 99002233 李大文 沙田模擬苑",
+      "DESCRIPTION:每週跟進練習",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:ev-other-day",
+      "DTSTART;TZID=Asia/Hong_Kong:20261208T090000",
+      "SUMMARY:ELCHK A 99003344 王虛構",
+      "DESCRIPTION:另一日個案",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const items = parseCalendarUploadForDate(ics, "2026-12-07");
+    expect(items).toHaveLength(2);
+    expect(items[0].caseNumber).toBe("99001122");
+    expect(items[0].name).toBe("陳小明");
+    expect(items[0].description).toContain("室內用四腳叉行");
+    expect(items[1].caseNumber).toBe("99002233");
+    expect(items[1].name).toBe("李大文");
+  });
+
+  it("also parses uploaded Google Tasks JSON", () => {
+    const json = JSON.stringify({
+      ok: true,
+      tasks: [
+        {
+          id: "t-1",
+          title: "ELCHK A 99004455 張測試 旺角示例樓",
+          notes: "可獨立企立",
+          due: "2026-12-07T00:00:00.000Z",
+        },
+      ],
+    });
+    const items = parseCalendarUploadForDate(json, "2026-12-07");
+    expect(items).toHaveLength(1);
+    expect(items[0].caseNumber).toBe("99004455");
+    expect(items[0].name).toBe("張測試");
+  });
+});
+
+describe("assets pack zip parser and browser-safe docx export", () => {
+  it("parses templates, catalog, logo, config and deliberately ignores paired-cases.json and .env", () => {
+    const fakeDocx = baseDocx(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`,
+    ).generate({ type: "uint8array" });
+
+    const pack = new PizZip();
+    pack.file("templates/demo-ex.docx", fakeDocx);
+    pack.file(
+      "exercise-catalog.json",
+      JSON.stringify({
+        generatedAt: "2026-12-06T00:00:00Z",
+        blocks: [
+          {
+            blockId: "abcdef0123456789",
+            sourceTemplate: "demo-ex.docx",
+            rowIndex: 0,
+            imageHashes: [],
+            extractedText: "坐姿踢腿",
+            displayName: "坐姿踢腿",
+            bodyPart: "膝",
+            lateralitySupport: true,
+          },
+        ],
+        pairs: [],
+        doses: [],
+      }),
+    );
+    pack.file("progress-logo.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    pack.file("config.json", JSON.stringify({ staffName: "Demo PT", staffSignature: "Demo PT" }));
+    // Should be ignored even if manually injected
+    pack.file("paired-cases.json", JSON.stringify([{ consult: "secret" }]));
+    pack.file(".env.local", "XAI_API_KEY=leak");
+
+    const parsed = parseAssetsPackZip(pack.generate({ type: "uint8array" }));
+    expect(parsed.templates).toHaveLength(1);
+    expect(parsed.templates[0].fileName).toBe("demo-ex.docx");
+    expect(parsed.catalog?.blocks).toHaveLength(1);
+    expect(parsed.logoBytes).not.toBeNull();
+    expect(parsed.config?.staffSignature).toBe("Demo PT");
+  });
+
+  it("generates a clean Progress docx in pure Uint8Array mode without filesystem access", () => {
+    const docx = buildProgressDocxCore({
+      config: readLocalConfig(JSON.stringify({ staffSignature: "Demo PT" })),
+      name: "陳小明*",
+      caseNumber: "99008877",
+      date: "06.12.2026",
+      fields: [
+        { label: "C/O", content: "LL weakness" },
+        { label: "Transfer", content: "independent" },
+        { label: "MFAC", content: "VI" },
+      ],
+      logoBytes: null,
+    });
+
+    const preflight = preflightDocx(new Uint8Array(docx), { caseNumber: "99008877" });
+    expect(preflight.ok).toBe(true);
+
+    const exported = exportCaseFiles({
+      facts: {
+        orgCode: "ELCHK",
+        categoryLetter: "A",
+        caseNumber: "99008877",
+        name: "陳小明",
+        address: "",
+        date: "06.12.2026",
+        diagnosis: "Deconditioning",
+        surgeryDate: "",
+        side: "未指定",
+        weightBearing: "FWB",
+        assistance: "",
+        contraindications: "",
+      },
+      fields: [{ label: "C/O", content: "LL weakness" }],
+      config: readLocalConfig(null),
+      logoBytes: null,
+      progressOnly: true,
+    });
+    expect(exported.ok).toBe(true);
+    if (exported.ok) {
+      expect(exported.files[0].filename).toBe("99008877 陳小明 Progress 06.12.2026.docx");
+    }
+  });
+});
