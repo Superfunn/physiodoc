@@ -5,7 +5,7 @@ import { SAFETY_SENTENCE } from "@/lib/docx/remarks";
 import { addStandardWordPackageParts, generateCleanDocxBuffer, readZipEntryCore } from "@/lib/docx/zip-xml-core";
 import { detectImageFormat, exerciseRows, relationshipTargets, resolveMediaEntry } from "@/lib/exercise/blocks-core";
 import { applyEquipmentToInstructionText, type EquipmentSelection } from "@/lib/exercise/equipment";
-import type { ExerciseBlock, ExercisePrescription } from "@/lib/exercise/types";
+import { isCustomExerciseBlockId, type ExerciseBlock, type ExercisePrescription } from "@/lib/exercise/types";
 
 const IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
@@ -56,6 +56,27 @@ export function assembleExerciseDocx(input: {
   const extensions = new Set<string>();
 
   input.items.forEach((item, order) => {
+    if (isCustomExerciseBlockId(item.blockId)) {
+      const customParas = buildCustomDescriptionParagraphs(item.description ?? "");
+      const customSide = sideLabel(item.laterality);
+      const trimmedDose = (item.dose ?? "").trim();
+      const customDose =
+        customSide && !trimmedDose.includes(customSide)
+          ? `${customSide} ${trimmedDose}`.trim()
+          : trimmedDose;
+
+      rows.push(
+        buildStandardExerciseRow({
+          orderText: String(order + 1),
+          drawings: [],
+          paragraphs: customParas,
+          doseText: customDose,
+          allocateId: () => nextDocPrId++,
+        }),
+      );
+      return;
+    }
+
     const block = byId.get(item.blockId);
     const bytes = block ? byName.get(block.sourceTemplate) : undefined;
     if (!block || !bytes) return;

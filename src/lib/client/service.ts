@@ -29,7 +29,7 @@ import { exerciseNamesInDocx, type TemplateMetaFile } from "@/lib/docx/sanitize"
 import type { EnvInput } from "@/lib/env/check";
 import { assembleExerciseDocx } from "@/lib/exercise/assemble";
 import type { EquipmentSelection } from "@/lib/exercise/equipment";
-import type { ExerciseCatalog, ExercisePrescription } from "@/lib/exercise/types";
+import { isCustomExerciseBlockId, type ExerciseCatalog, type ExercisePrescription } from "@/lib/exercise/types";
 import { isStaticMode, withBasePath } from "@/lib/runtime/mode";
 import type { CalendarListItem } from "@/lib/workspace/calendar-list";
 import { draftProgress, type DraftField } from "@/lib/workspace/draft";
@@ -476,29 +476,39 @@ export async function requestClientExport(input: ClientExportRequest): Promise<C
 
   let assembled: Uint8Array | null = null;
   if (blockItems.length > 0) {
-    const catalog = await getBrowserCatalog();
-    if (!catalog) {
-      return { ok: false, error: "尚未匯入動作目錄資產包。Progress 可先下載。" };
+    const catalogItems = blockItems.filter((item) => !isCustomExerciseBlockId(item.blockId));
+    if (catalogItems.length === 0) {
+      assembled = assembleExerciseDocx({
+        templates: [],
+        blocks: [],
+        items: blockItems,
+        equipment: input.equipment,
+      });
+    } else {
+      const catalog = await getBrowserCatalog();
+      if (!catalog) {
+        return { ok: false, error: "尚未匯入動作目錄資產包。Progress 可先下載。" };
+      }
+      const neededTemplates = new Set(
+        catalogItems.flatMap((item) =>
+          catalog.blocks.filter((b) => b.blockId === item.blockId).map((b) => b.sourceTemplate),
+        ),
+      );
+      const loadedTemplates: Array<{ fileName: string; bytes: Uint8Array }> = [];
+      for (const fileName of neededTemplates) {
+        const bytes = await getBrowserTemplateBytes(fileName);
+        if (bytes) loadedTemplates.push({ fileName, bytes });
+      }
+      if (loadedTemplates.length === 0) {
+        return { ok: false, error: "資產包內找不到對應運動母版。請重新匯入 physiodoc-assets.zip，或先下載 Progress。" };
+      }
+      assembled = assembleExerciseDocx({
+        templates: loadedTemplates,
+        blocks: catalog.blocks,
+        items: blockItems,
+        equipment: input.equipment,
+      });
     }
-    const neededTemplates = new Set(
-      blockItems.flatMap((item) =>
-        catalog.blocks.filter((b) => b.blockId === item.blockId).map((b) => b.sourceTemplate),
-      ),
-    );
-    const loadedTemplates: Array<{ fileName: string; bytes: Uint8Array }> = [];
-    for (const fileName of neededTemplates) {
-      const bytes = await getBrowserTemplateBytes(fileName);
-      if (bytes) loadedTemplates.push({ fileName, bytes });
-    }
-    if (loadedTemplates.length === 0) {
-      return { ok: false, error: "資產包內找不到對應運動母版。請重新匯入 physiodoc-assets.zip，或先下載 Progress。" };
-    }
-    assembled = assembleExerciseDocx({
-      templates: loadedTemplates,
-      blocks: catalog.blocks,
-      items: blockItems,
-      equipment: input.equipment,
-    });
   }
 
   let legacyTemplateBytes: Uint8Array | null = null;

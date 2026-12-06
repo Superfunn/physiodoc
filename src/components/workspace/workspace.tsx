@@ -68,6 +68,7 @@ import {
   sanitizeBandColorChoice,
   sanitizeSandbagWeightChoice,
 } from "@/lib/exercise/equipment";
+import { createCustomExerciseBlockId, isCustomExerciseBlockId } from "@/lib/exercise/types";
 import { cn } from "@/lib/utils";
 import type { CalendarListItem } from "@/lib/workspace/calendar-list";
 import { caseConflicts } from "@/lib/workspace/conflicts";
@@ -1102,6 +1103,29 @@ export function Workspace() {
     if (replaceIndex === index) setReplaceIndex(null);
     if (editingDescIndex === index) setEditingDescIndex(null);
     setDirty(true);
+  }
+
+  function addBlankCustomExerciseItem() {
+    setDirty(true);
+    setConflictAck(false);
+    const nextIndex = exercisePlan?.items.length ?? 0;
+    setExercisePlan((current) => {
+      const base = current ?? { fileName: "assembled", items: [] };
+      return {
+        ...base,
+        items: [
+          ...base.items,
+          {
+            name: "空白自訂項目",
+            dose: "",
+            blockId: createCustomExerciseBlockId(),
+            laterality: "",
+            description: "",
+          },
+        ],
+      };
+    });
+    setEditingDescIndex(nextIndex);
   }
 
   function defaultLateralityFromFacts(): "" | "L" | "R" | "Bilateral" {
@@ -2722,6 +2746,15 @@ export function Workspace() {
                 範本運動圖庫 (Template 運動圖)
                 {galleryOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={addBlankCustomExerciseItem}
+                title="加入一行完全空白、無配圖的自訂項目，可自由打字或留空列印"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                加入空白自訂項目
+              </Button>
               {exercisePlan && exercisePlan.items.length > 0 ? (
                 <Button
                   size="sm"
@@ -2730,6 +2763,7 @@ export function Workspace() {
                   onClick={() => {
                     setExercisePlan({ fileName: "assembled", items: [] });
                     setReplaceIndex(null);
+                    setEditingDescIndex(null);
                     setDirty(true);
                   }}
                 >
@@ -2818,16 +2852,27 @@ export function Workspace() {
             {exercisePlan && exercisePlan.items.length > 0 ? (
               <div className="mt-2 space-y-1.5 text-xs">
                 {exercisePlan.items.map((item, index) => {
-                  const meta = item.blockId ? blockById.get(item.blockId) : undefined;
+                  const isCustomRow = isCustomExerciseBlockId(item.blockId);
+                  const meta = item.blockId && !isCustomRow ? blockById.get(item.blockId) : undefined;
                   const isReplacing = replaceIndex === index;
                   const isEditingDesc = editingDescIndex === index;
-                  const hasCustomDesc = item.description !== undefined;
-                  const defaultDesc = formatDefaultEditableDescription(
-                    item.name,
-                    meta?.extractedText ?? "",
-                    { bandColor, sandbagWeight },
-                  );
-                  const displayedDesc = hasCustomDesc ? item.description ?? "" : defaultDesc;
+                  const hasCustomDesc = !isCustomRow && item.description !== undefined;
+                  const defaultDesc = isCustomRow
+                    ? ""
+                    : formatDefaultEditableDescription(
+                        item.name,
+                        meta?.extractedText ?? "",
+                        { bandColor, sandbagWeight },
+                      );
+                  const displayedDesc = isCustomRow
+                    ? (item.description ?? "")
+                    : hasCustomDesc
+                      ? (item.description ?? "")
+                      : defaultDesc;
+                  const customFirstLine = isCustomRow
+                    ? (displayedDesc.split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? "")
+                    : "";
+                  const cardTitle = isCustomRow ? (customFirstLine || "空白自訂項目") : item.name;
 
                   return (
                     <div
@@ -2843,29 +2888,34 @@ export function Workspace() {
                         </span>
 
                         <ExerciseThumbnail
-                          blockId={item.blockId}
-                          images={meta?.images}
-                          title={item.name}
+                          blockId={isCustomRow ? undefined : item.blockId}
+                          images={isCustomRow ? [] : meta?.images}
+                          title={cardTitle}
                           cues={displayedDesc || meta?.extractedText}
                           defaultDose={meta?.defaultDose}
                           size="md"
+                          enableLightbox={!isCustomRow}
                         />
 
                         <div className="min-w-32 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-foreground">{item.name}</span>
-                            {hasCustomDesc ? (
+                            <span className="font-semibold text-foreground">{cardTitle}</span>
+                            {isCustomRow ? (
+                              <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-900">
+                                自訂文字
+                              </span>
+                            ) : hasCustomDesc ? (
                               <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900">
                                 已改說明
                               </span>
                             ) : null}
                           </div>
-                          {displayedDesc ? (
+                          {isCustomRow || displayedDesc ? (
                             <button
                               type="button"
                               className="mt-0.5 block w-full text-left"
                               onClick={() => {
-                                if (!hasCustomDesc) {
+                                if (!isCustomRow && !hasCustomDesc) {
                                   updatePlanItem(index, { description: defaultDesc });
                                 }
                                 setEditingDescIndex(isEditingDesc ? null : index);
@@ -2873,7 +2923,9 @@ export function Workspace() {
                               title="點擊修改這項運動在 Word 內的文字說明"
                             >
                               <p className="line-clamp-2 text-[11px] text-muted-foreground hover:text-foreground">
-                                {displayedDesc.replace(/\n+/g, " ")}
+                                {displayedDesc.trim()
+                                  ? displayedDesc.replace(/\n+/g, " ")
+                                  : "（空白列 — 按此自由輸入運動內容／安全提示，或保持空白列印）"}
                               </p>
                             </button>
                           ) : null}
@@ -2913,7 +2965,7 @@ export function Workspace() {
                                 if (isEditingDesc) {
                                   setEditingDescIndex(null);
                                 } else {
-                                  if (!hasCustomDesc) {
+                                  if (!isCustomRow && !hasCustomDesc) {
                                     updatePlanItem(index, { description: defaultDesc });
                                   }
                                   setEditingDescIndex(index);
@@ -2922,7 +2974,7 @@ export function Workspace() {
                               title="修改此項運動在 Word 內的文字說明"
                             >
                               <Pencil className="h-3 w-3" />
-                              {isEditingDesc ? "收起" : "改說明"}
+                              {isEditingDesc ? "收起" : isCustomRow ? "打字" : "改說明"}
                             </Button>
                           ) : null}
                           <Button
@@ -2961,9 +3013,25 @@ export function Workspace() {
                       {isEditingDesc ? (
                         <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                            <span>編輯 Word 運動說明（第 1 行為粗體底線標題，第 2 行起為動作步驟，匯出時將直接套用）：</span>
+                            <span>
+                              {isCustomRow
+                                ? "自由輸入此行文字（留空亦可輸出空白行；輸入多行時第 1 行會自動加粗底線作標題）："
+                                : "編輯 Word 運動說明（第 1 行為粗體底線標題，第 2 行起為動作步驟，匯出時將直接套用）："}
+                            </span>
                             <div className="flex gap-1.5">
-                              {hasCustomDesc ? (
+                              {isCustomRow ? (
+                                displayedDesc.trim() ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-6 px-2 text-[11px]"
+                                    onClick={() => updatePlanItem(index, { description: "" })}
+                                  >
+                                    清空文字
+                                  </Button>
+                                ) : null
+                              ) : hasCustomDesc ? (
                                 <Button
                                   type="button"
                                   size="sm"
@@ -2991,8 +3059,12 @@ export function Workspace() {
                           <Textarea
                             rows={3}
                             className="bg-white text-xs leading-relaxed"
-                            placeholder="第 1 行為運動標題，第 2 行起為動作步驟與安全提示…"
-                            value={item.description ?? defaultDesc}
+                            placeholder={
+                              isCustomRow
+                                ? "例如：\n每日步行練習\n使用四腳叉於客廳平地慢慢行 5 分鐘，家人從旁看顧。"
+                                : "第 1 行為運動標題，第 2 行起為動作步驟與安全提示…"
+                            }
+                            value={isCustomRow ? (item.description ?? "") : (item.description ?? defaultDesc)}
                             onChange={(event) => updatePlanItem(index, { description: event.target.value })}
                           />
                         </div>
@@ -3000,6 +3072,18 @@ export function Workspace() {
                     </div>
                   );
                 })}
+                <div className="pt-0.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 border-dashed text-xs text-muted-foreground hover:text-foreground"
+                    onClick={addBlankCustomExerciseItem}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    在最底加入一行空白自訂項目
+                  </Button>
+                </div>
               </div>
             ) : hbtRefusedActive ? (
               <div className="mt-2 rounded-md border border-amber-300 bg-amber-50/70 p-3 text-xs text-amber-950">

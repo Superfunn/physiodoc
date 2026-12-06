@@ -341,4 +341,61 @@ describe("assets pack zip parser and browser-safe docx export", () => {
     expect(text).toContain("Live with wife; cared by wife");
     expect(text).not.toContain("Live lives");
   });
+
+  it("supports standalone and blank custom free-text exercise rows without requiring templates", () => {
+    const customOnlyDocx = assembleExerciseDocx({
+      templates: [],
+      blocks: [],
+      items: [
+        {
+          blockId: "custom:row-1",
+          dose: "每日 5 分鐘",
+          laterality: "",
+          description: "客廳平地步行練習\n使用四腳叉慢慢行，家人從旁看顧。",
+        },
+        {
+          blockId: "custom:row-2",
+          dose: "",
+          laterality: "",
+          description: "",
+        },
+      ],
+    });
+
+    const xml = new PizZip(customOnlyDocx).file("word/document.xml")?.asText() ?? "";
+    const text = visibleText(xml);
+    expect(text).toContain("客廳平地步行練習");
+    expect(text).toContain("使用四腳叉慢慢行，家人從旁看顧。");
+    expect(text).toContain("每日 5 分鐘");
+    // Header row + 2 custom rows = 3 <w:tr> elements in the exercise table
+    const rowMatches = xml.match(/<w:tr\b/g) ?? [];
+    expect(rowMatches.length).toBe(3);
+
+    const exported = exportCaseFiles({
+      facts: {
+        orgCode: "ELCHK",
+        categoryLetter: "A",
+        caseNumber: "99008877",
+        name: "陳小明",
+        address: "",
+        date: "06.12.2026",
+        diagnosis: "Deconditioning",
+        surgeryDate: "",
+        side: "未指定",
+        weightBearing: "FWB",
+        assistance: "",
+        contraindications: "",
+      },
+      fields: [{ label: "C/O", content: "LL weakness" }],
+      config: readLocalConfig(null),
+      logoBytes: null,
+      template: customOnlyDocx,
+      progressOnly: false,
+    });
+    expect(exported.ok).toBe(true);
+    if (exported.ok) {
+      expect(exported.files).toHaveLength(2);
+      expect(exported.files[1].filename).toBe("99008877 陳小明 Exercsie 06.12.2026.docx");
+    }
+  });
 });

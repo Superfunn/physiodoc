@@ -4,7 +4,7 @@ import { readLocalConfig } from "@/lib/config";
 import { readOptionalProgressLogo } from "@/lib/docx/progress";
 import { assembleExerciseDocx } from "@/lib/exercise/assemble";
 import type { EquipmentSelection } from "@/lib/exercise/equipment";
-import type { ExerciseCatalog, ExercisePrescription } from "@/lib/exercise/types";
+import { isCustomExerciseBlockId, type ExerciseCatalog, type ExercisePrescription } from "@/lib/exercise/types";
 import { guardLocal } from "@/lib/http/local-request";
 import { exportCaseFiles, type ExportField } from "@/lib/workspace/export-case";
 import type { CaseFacts } from "@/lib/workspace/facts";
@@ -59,6 +59,10 @@ export async function POST(request: Request) {
 
 async function assembleBlocks(items: ExercisePrescription[], equipment?: EquipmentSelection): Promise<Buffer | null> {
   if (items.length === 0) return null;
+  const catalogItems = items.filter((item) => !isCustomExerciseBlockId(item.blockId));
+  if (catalogItems.length === 0) {
+    return assembleExerciseDocx({ templates: [], blocks: [], items, equipment });
+  }
   let catalog: ExerciseCatalog;
   try {
     catalog = JSON.parse(await readFile(path.join(process.cwd(), "data", "local", "exercise-catalog.json"), "utf8")) as ExerciseCatalog;
@@ -73,7 +77,9 @@ async function assembleBlocks(items: ExercisePrescription[], equipment?: Equipme
     return null;
   }
   const needed = new Set(
-    items.flatMap((item) => catalog.blocks.filter((block) => block.blockId === item.blockId).map((block) => block.sourceTemplate)),
+    catalogItems.flatMap((item) =>
+      catalog.blocks.filter((block) => block.blockId === item.blockId).map((block) => block.sourceTemplate),
+    ),
   );
   const templates = [];
   for (const name of names) {
