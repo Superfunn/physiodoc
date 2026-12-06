@@ -448,4 +448,31 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     expect(sanitizeChiefComplaintValue("mild bilateral LL weakness with fatigue on walking").primaryComplaint).toBe("LL weakness");
     expect(sanitizeChiefComplaintValue("Rt LL weakness").primaryComplaint).toBe("Rt LL weakness");
   });
+
+  it("enforces Standing balance = poor whenever patient walks with a frame or rollator", () => {
+    const withRollator = applyClinicalCommonSense([
+      { label: "Indoor", content: "independent with rollator" },
+      { label: "Standing balance (Static)", content: "fair" },
+      { label: "Standing balance (Dynamic)", content: "" },
+    ]);
+    expect(withRollator.find((f) => f.label === "Standing balance (Static)")?.content).toBe("poor");
+    expect(withRollator.find((f) => f.label === "Standing balance (Dynamic)")?.content).toBe("poor");
+
+    const withFrame = applyClinicalCommonSense([
+      { label: "Walking", content: "1 mild A with walking frame" },
+      { label: "Standing balance (Static)", content: "" },
+      { label: "Standing balance (Dynamic)", content: "sat" },
+    ]);
+    expect(withFrame.find((f) => f.label === "Standing balance (Static)")?.content).toBe("poor");
+    expect(withFrame.find((f) => f.label === "Standing balance (Dynamic)")?.content).toBe("poor");
+
+    // Walking with stick does NOT force Standing balance to poor
+    const withStick = applyClinicalCommonSense([
+      { label: "Indoor", content: "independent with stick" },
+      { label: "Standing balance (Static)", content: "fair" },
+      { label: "Standing balance (Dynamic)", content: "fair" },
+    ]);
+    expect(withStick.find((f) => f.label === "Standing balance (Static)")?.content).toBe("fair");
+    expect(withStick.find((f) => f.label === "Standing balance (Dynamic)")?.content).toBe("fair");
+  });
 });

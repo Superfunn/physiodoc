@@ -247,6 +247,7 @@ export const CLINICAL_COMMON_SENSE_PROMPT_RULES = [
   "2) Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）臨床寫法鐵律：嚴禁單獨填寫含糊形容詞（如 difficult、with difficulty、poor、hard、fair、weak、slow、need help）！必須按物理治療標準寫明 independent（或 independent with frame）或「幾多人幫手＋協助程度／方法」（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist / lifter）。若原文只籠統寫「轉移困難／起身困難／過床需幫手／需協助」而未說明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），讓治療師直接點選 MC！",
   "3) Transfer 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Transfer:` 標題及其 3 個子分項（`Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`）！當原文簡寫 `Transfer independent`、`Transfer 1 mild A`、`Transfer 1 mod A` 等任何整體協助程度，或由獨立步行／自行 Sit to stand 推算轉移能力時，**切勿直接填入 `Transfer` 母欄**！必須將 `Transfer` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing` 三個子分項（若某個子分項另有不同記載，如 `Transfer independent, STS SBA`，則 `Lying<> Sitting: independent`、`Bed<> Chair: independent`、`Sitting<>Standing: SBA`）。",
   "4) Bed mobility 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Bed mobility:` 標題及其 2 個子分項（`Turning`、`Bridging`）！當原文簡寫 `Bed mobility independent`、`Bed mobility 1 mod A` 等任何整體協助程度，或由能步行／獨立轉移推算床上活動能力時，**切勿直接填入 `Bed mobility` 母欄**！必須將 `Bed mobility` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Turning` 與 `Bridging` 兩個子分項（若某子分項另有不同記載則各自填寫）。",
+  "5) Standing balance（助行架／Rollator 鐵律）：只要病人使用 **frame / walking frame / rollator（助行架／有轆助行架）** 步行，`Standing balance (Static)` 與 `Standing balance (Dynamic)`（及 `Standing balance`）**一定係 `poor`**！切勿填寫 `fair`、`sat` 或 `good`。",
 ].join("\n");
 
 /**
@@ -548,7 +549,43 @@ export function applyClinicalCommonSense<T extends InferableField>(
     }
   }
 
+  // 5. Standing balance rule: walking with a frame or rollator ALWAYS means Standing balance is `poor`.
+  const walkingTextForAid = [
+    findField("walking")?.content ?? "",
+    findField("indoor")?.content ?? "",
+    findField("outdoor")?.content ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (usesFrameOrRollatorForWalking(walkingTextForAid)) {
+    const standStatic = findField("standing balance (static)");
+    const standDynamic = findField("standing balance (dynamic)");
+    const standSingle = findField("standing balance");
+    const standTargets = [standStatic, standDynamic].filter((f): f is T => Boolean(f));
+    const resolvedTargets = standTargets.length > 0 ? standTargets : standSingle ? [standSingle] : [];
+    for (const target of resolvedTargets) {
+      const currentVal = target.content.trim();
+      if (!preserveDirectParents || !currentVal || PENDING_PLACEHOLDER_RE.test(currentVal)) {
+        if (currentVal.toLowerCase() !== "poor") {
+          target.content = "poor";
+          target.evidenceSnippet =
+            target.evidenceSnippet || "使用助行架／Rollator 步行，Standing balance 推算為 poor";
+        }
+      }
+    }
+  }
+
   return next;
+}
+
+function usesFrameOrRollatorForWalking(text: string): boolean {
+  const cleaned = text.replace(
+    /\b(?:without|no)\s+(?:walking\s+|zimmer\s+|gutter\s+|wheeled\s+)?(?:frame|rollator|zimmer)\b/gi,
+    "",
+  );
+  return /\b(?:(?:walking|zimmer|gutter|wheeled)\s+)?frame\b|\brollator\b|\bzimmer\b|(?:有轆)?助行架|四腳架/i.test(
+    cleaned,
+  );
 }
 
 function mapByNormLabel(fields: ReadonlyArray<InferableField>): Map<string, string> {
