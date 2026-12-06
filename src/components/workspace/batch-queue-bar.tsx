@@ -73,7 +73,7 @@ export function BatchQueueBar({
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
           <span className="inline-flex h-5 items-center rounded-full bg-primary px-2 text-[11px] font-bold text-primary-foreground">
-            已選 {count} 個個案
+            多案工作列 · {count} 案
           </span>
           <span className="hidden text-muted-foreground sm:inline">
             （已完成 {readyOrExportedCount}/{count}
@@ -121,7 +121,7 @@ export function BatchQueueBar({
             className="h-7 gap-1 px-2.5 text-xs"
             title={
               aiReady
-                ? "自動載入並同步送交 AI 生成全部已選個案的 Progress 初稿及運動紙（上限 4 案並行，其餘自動輪候接力；HBT refused 自動略過運動圖）"
+                ? "為工作列全部個案同步生成 Progress 初稿及運動紙（最多 4 案同時進行，其餘自動排隊；HBT refused 會略過運動圖）"
                 : "離線模式：一鍵複製全部已選個案的 AI 提示詞到剪貼簿"
             }
           >
@@ -133,8 +133,10 @@ export function BatchQueueBar({
               <Play className="h-3.5 w-3.5" />
             )}
             {aiReady
-              ? `批量載入 + AI 同步生成 (${count} 個個案)`
-              : `複製多案 AI 提示詞 (${count})`}
+              ? count === 1
+                ? "AI 生成 (1 案)"
+                : `AI 全部生成 (${count} 案)`
+              : `複製 AI 提示詞 (${count} 案)`}
           </Button>
 
           <Button
@@ -143,14 +145,14 @@ export function BatchQueueBar({
             onClick={onDownloadBatchZip}
             disabled={batchRunning || batchZipping}
             className="h-7 gap-1 border border-emerald-600/40 bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
-            title="將全部已選個案的 Progress Word、運動紙 Word、純文字彙整及日曆檔一次過打包成單一 .zip 下載"
+            title="將工作列全部個案的 Progress Word 與 Exercsie Word 一次過打包成單一 .zip 下載"
           >
             {batchZipping ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Archive className="h-3.5 w-3.5" />
             )}
-            {`一次過下載全部成品 (${count} 個個案 .zip)`}
+            {`打包下載 ZIP (${count} 案)`}
           </Button>
 
           <Button
@@ -159,7 +161,7 @@ export function BatchQueueBar({
             onClick={onCopyAllProgress}
             disabled={batchRunning || batchZipping}
             className="h-7 gap-1 px-2 text-xs"
-            title="將全部已選個案的 Progress Notes 合併複製，方便直接貼入臨床系統"
+            title="將工作列全部個案的 Progress 純文字合併複製，方便貼入臨床系統"
           >
             <Copy className="h-3 w-3" />
             複製全部 Progress
@@ -168,23 +170,13 @@ export function BatchQueueBar({
           <Button
             size="sm"
             variant="outline"
-            onClick={onAddManualCase}
-            className="h-7 gap-1 px-2 text-xs"
-            title="新增一個空白手動個案加入批量工作列"
-          >
-            <Plus className="h-3 w-3" />
-            加手動個案
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
             onClick={onClearSelection}
             disabled={batchRunning || batchZipping}
             className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
+            title="清空多案工作列（不會刪除已下載檔案）"
           >
             <Trash2 className="h-3 w-3" />
-            清空多選
+            清空清單
           </Button>
         </div>
       </div>
@@ -272,6 +264,16 @@ export function BatchQueueBar({
             </div>
           );
         })}
+
+        <button
+          type="button"
+          onClick={onAddManualCase}
+          title="多開一個空白手動個案分頁（不會清除現有個案）"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-dashed border-slate-300 bg-white/60 px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary hover:bg-white hover:text-foreground"
+        >
+          <Plus className="h-3 w-3" />
+          新增個案
+        </button>
       </div>
     </div>
   );

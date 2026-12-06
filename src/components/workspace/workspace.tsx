@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, Sparkles, Upload } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Upload } from "lucide-react";
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
@@ -1677,16 +1677,27 @@ export function Workspace() {
               ? "有草稿，需改名為 SKILL.md 才啟用"
               : "使用預設 15 欄版面"}
         </Badge>
-        <div className="ml-auto flex gap-2">
-          <Button variant="outline" asChild>
-            <Link href="/catalog">補動作名稱</Link>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {selectedCaseSessions.length === 0 ? (
+            <Button
+              variant="outline"
+              onClick={addManualCaseToQueue}
+              title="開啟多案工作列並加入空白個案，方便同時處理多位病人"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              開啟多案工作列
+            </Button>
+          ) : null}
+          <Button
+            variant="outline"
+            onClick={() => requestReplace(clearCase)}
+            title="清空目前畫面中的病人資料與欄位，重新填寫一份空白表單"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            重置目前表單
           </Button>
-          <Button variant="outline" onClick={addManualCaseToQueue} title="新增一個手動個案加入多案批量工作列">
-            <Plus className="h-3.5 w-3.5" />
-            加入多案佇列
-          </Button>
-          <Button variant="outline" onClick={() => requestReplace(clearCase)}>
-            ＋ 新個案
+          <Button variant="outline" asChild title="為運動圖庫中的圖片命名或修改預設動作名稱">
+            <Link href="/catalog">動作圖庫名稱</Link>
           </Button>
           <Button
             variant="secondary"
