@@ -52,6 +52,20 @@ export function formatHbtSessionsOption(count: number): string {
   return `For HBT ${n} ${n === 1 ? "session" : "sessions"}`;
 }
 
+export const ROM_LABEL_OPTIONS = ["ROM", "AROM", "PROM"] as const;
+export type RomLabelChoice = (typeof ROM_LABEL_OPTIONS)[number];
+
+export function isRomFieldLabel(label: string): boolean {
+  return /^(?:a|p)?rom$/i.test(label.trim());
+}
+
+export function normalizeRomLabel(label: string): RomLabelChoice {
+  const norm = label.trim().toLowerCase();
+  if (norm === "arom") return "AROM";
+  if (norm === "prom") return "PROM";
+  return "ROM";
+}
+
 export function isMxFieldLabel(label: string): boolean {
   const norm = label.trim().toLowerCase();
   return norm === "mx" || norm === "plan" || norm === "treatment";

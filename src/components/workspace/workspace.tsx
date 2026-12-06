@@ -97,7 +97,10 @@ import {
   getMxOptionGroups,
   getPresetForField,
   isOptionSelected,
+  isRomFieldLabel,
+  normalizeRomLabel,
   resolvePlaceholderInText,
+  ROM_LABEL_OPTIONS,
   toggleFieldOption,
 } from "@/lib/workspace/progress-options";
 import { getProgressFieldMeta, sortProgressFields, sortProgressLabels } from "@/lib/workspace/progress-order";
@@ -411,8 +414,12 @@ export function Workspace() {
       }
       const migrated = migrateLegacyBalanceFields(current);
       const existingNorms = new Set(migrated.map((f) => f.label.trim().toLowerCase()));
+      const hasRomField = migrated.some((f) => isRomFieldLabel(f.label));
       const missing = withEms
-        .filter((label) => !existingNorms.has(label.trim().toLowerCase()))
+        .filter((label) => {
+          if (isRomFieldLabel(label) && hasRomField) return false;
+          return !existingNorms.has(label.trim().toLowerCase());
+        })
         .map((label) => ({ label, content: "", evidenceSnippet: "" }));
       return sortProgressFields(missing.length > 0 ? [...migrated, ...missing] : migrated);
     });
@@ -875,11 +882,20 @@ export function Workspace() {
       setGalleryOpen(false);
     }
 
+    const existingRomField = fields.find((f) => isRomFieldLabel(f.label));
+    const preferredRomLabel = existingRomField ? normalizeRomLabel(existingRomField.label) : "ROM";
+
     let draftedFields: PastedField[] = fields;
     try {
       const payload = await requestClientDraft({ facts, note, labels });
       if (!payload.offline && payload.fields) {
-        draftedFields = sortProgressFields(payload.fields);
+        draftedFields = sortProgressFields(
+          payload.fields.map((item) =>
+            isRomFieldLabel(item.label) && preferredRomLabel !== "ROM"
+              ? { ...item, label: preferredRomLabel }
+              : item,
+          ),
+        );
         setFields(touch(draftedFields));
       }
     } catch (error) {
@@ -2360,6 +2376,8 @@ export function Workspace() {
                     const preset = getPresetForField(field.label, field.suggestedOptions);
                     const fieldMeta = getProgressFieldMeta(field.label);
                     const isMxField = fieldMeta.rank >= 900;
+                    const isRomField = isRomFieldLabel(field.label);
+                    const currentRomLabel = isRomField ? normalizeRomLabel(field.label) : "ROM";
                     const isPowerField = /^power\b/i.test(field.label.trim());
                     const isStrokePowerOpen = isPowerField && strokePowerOpenCaseId === activeCaseId;
                     const isStrokePowerFilled = isPowerField && isStrokePowerFormat(field.content);
@@ -2390,7 +2408,61 @@ export function Workspace() {
                       >
                         <div className="mb-1 flex items-center justify-between gap-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-foreground">{field.label}</span>
+                            {isRomField ? (
+                              <div
+                                role="group"
+                                aria-label="ROM 類型選擇"
+                                className="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5"
+                              >
+                                {ROM_LABEL_OPTIONS.map((romOpt) => {
+                                  const activeRom = currentRomLabel === romOpt;
+                                  return (
+                                    <button
+                                      key={romOpt}
+                                      type="button"
+                                      onClick={() => {
+                                        if (activeRom) return;
+                                        const oldLabel = field.label;
+                                        setFields((current) =>
+                                          touch(
+                                            current.map((item) =>
+                                              item.label === oldLabel
+                                                ? {
+                                                    ...item,
+                                                    label: romOpt,
+                                                    content: item.content
+                                                      .replace(/^(?:AROM|PROM|ROM)\s*[:：]\s*/i, "")
+                                                      .trim(),
+                                                  }
+                                                : item,
+                                            ),
+                                          ),
+                                        );
+                                        setExpandedMcLabels((prev) => {
+                                          if (!(oldLabel in prev)) return prev;
+                                          const next = { ...prev, [romOpt]: prev[oldLabel] };
+                                          delete next[oldLabel];
+                                          return next;
+                                        });
+                                        if (activeLabel === oldLabel) {
+                                          setActiveLabel(romOpt);
+                                        }
+                                      }}
+                                      className={cn(
+                                        "rounded px-1.5 py-0.5 text-[11px] leading-none transition-colors",
+                                        activeRom
+                                          ? "bg-primary font-semibold text-primary-foreground shadow-xs"
+                                          : "font-medium text-muted-foreground hover:text-foreground",
+                                      )}
+                                    >
+                                      {romOpt}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span className="font-semibold text-foreground">{field.label}</span>
+                            )}
                             {fieldMeta.parentGroup ? (
                               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
                                 {fieldMeta.parentGroup}

@@ -206,8 +206,22 @@ export function formatCaseProgressText(
       continue;
     }
 
+    if (norm === "rom" || norm === "arom" || norm === "prom") {
+      let heading = norm === "arom" ? "AROM" : norm === "prom" ? "PROM" : "ROM";
+      let cleaned = val;
+      const explicitMatch = val.match(/^(AROM|PROM|ROM)\s*[:：]\s*(.*)$/i);
+      if (explicitMatch) {
+        if (heading === "ROM") {
+          heading = explicitMatch[1].toUpperCase();
+        }
+        cleaned = explicitMatch[2].trim();
+      }
+      bodyLines.push(`${heading}:${cleaned ? ` ${cleaned}` : ""}`);
+      continue;
+    }
+
     if (!val) {
-      if (["c/o", "rom", "power", "mfac"].includes(norm) || norm.startsWith("power")) {
+      if (["c/o", "rom", "arom", "prom", "power", "mfac"].includes(norm) || norm.startsWith("power")) {
         bodyLines.push(`${field.label}:`);
       }
       continue;

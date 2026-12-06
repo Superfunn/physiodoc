@@ -26,6 +26,9 @@ export function buildOrderedProgressLabels(config: LocalConfig, skillMarkdown?: 
       if ((tNorm.startsWith("power") || tNorm === "mmt") && (eNorm.startsWith("power") || eNorm === "mmt")) {
         return true;
       }
+      if (/^(?:a|p)?rom$/.test(tNorm) && /^(?:a|p)?rom$/.test(eNorm)) {
+        return true;
+      }
       return false;
     });
   };

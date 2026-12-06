@@ -246,7 +246,7 @@ function classifyLabelKey(label: string): { slot?: string; parent?: string; subL
   if (norm === "近半年跌倒" || norm.startsWith("hx of fall")) return { slot: "fall" };
   if (norm === "vitals" || norm === "bp" || norm === "spo2") return { slot: "vitals" };
   if (norm === "c/o") return { slot: "co" };
-  if (norm === "rom") return { slot: "rom" };
+  if (norm === "rom" || norm === "arom" || norm === "prom") return { slot: "rom" };
   if (norm.startsWith("power") || norm === "mmt") return { slot: "power" };
   if (norm === "bed mobility") return { slot: "bed_mobility" };
   if (norm === "turning") return { parent: "bed_mobility", subLabel: "Turning" };
@@ -286,10 +286,14 @@ function buildClinicalParagraphs(labels: string[], content: Map<string, string>,
   const presentSlots = new Set<string>();
   const extraLines: string[] = [];
   let lastBalanceSlot = "sitting_balance";
+  let romHeading: "ROM" | "AROM" | "PROM" = "ROM";
 
   for (const label of labels) {
     const val = (content.get(label) ?? "").trim();
     const norm = label.trim().toLowerCase();
+    if (norm === "arom") romHeading = "AROM";
+    else if (norm === "prom") romHeading = "PROM";
+    else if (norm === "rom") romHeading = "ROM";
     if (norm === "sitting balance") lastBalanceSlot = "sitting_balance";
     if (norm === "standing balance") lastBalanceSlot = "standing_balance";
 
@@ -341,6 +345,24 @@ function buildClinicalParagraphs(labels: string[], content: Map<string, string>,
   const lines: string[] = [];
   for (const slot of CANONICAL_SLOTS) {
     const direct = slotValues.get(slot.key) ?? "";
+
+    if (slot.key === "rom") {
+      if (!presentSlots.has("rom") && !direct) {
+        continue;
+      }
+      let effectiveHeading: "ROM" | "AROM" | "PROM" = romHeading;
+      const explicitPrefixMatch = direct.match(/^(AROM|PROM|ROM)\s*[:：]\s*(.*)$/i);
+      let cleanedRomVal = direct;
+      if (explicitPrefixMatch) {
+        const matchedHeading = explicitPrefixMatch[1].toUpperCase() as "ROM" | "AROM" | "PROM";
+        if (effectiveHeading === "ROM") {
+          effectiveHeading = matchedHeading;
+        }
+        cleanedRomVal = explicitPrefixMatch[2].trim();
+      }
+      lines.push(`${effectiveHeading}:${cleanedRomVal ? ` ${cleanedRomVal}` : ""}`);
+      continue;
+    }
 
     if (slot.key === "bed_mobility") {
       if (!presentSlots.has("bed_mobility") && !direct && bedSubValues.size === 0) {

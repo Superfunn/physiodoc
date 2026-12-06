@@ -464,4 +464,40 @@ describe("assets pack zip parser and browser-safe docx export", () => {
     expect(plain).toContain("3/3/3+");
     expect(plain).toContain("3/3+/3");
   });
+
+  it("exports AROM and PROM headings cleanly in both Word docx and plain-text copy", () => {
+    const aromDocx = buildProgressDocxCore({
+      config: readLocalConfig(null),
+      name: "陳小明",
+      caseNumber: "99008877",
+      date: "06.12.2026",
+      fields: [{ label: "AROM", content: "full" }],
+      logoBytes: null,
+    });
+    expect(preflightDocx(new Uint8Array(aromDocx), { caseNumber: "99008877" }).ok).toBe(true);
+    const aromText = visibleText(new PizZip(aromDocx).file("word/document.xml")?.asText() ?? "");
+    expect(aromText).toContain("AROM: full");
+    expect(aromText).not.toContain("ROM: AROM");
+
+    const promDocx = buildProgressDocxCore({
+      config: readLocalConfig(null),
+      name: "陳小明",
+      caseNumber: "99008877",
+      date: "06.12.2026",
+      fields: [{ label: "PROM", content: "PROM: fairly maintained" }],
+      logoBytes: null,
+    });
+    const promText = visibleText(new PizZip(promDocx).file("word/document.xml")?.asText() ?? "");
+    expect(promText).toContain("PROM: fairly maintained");
+    expect(promText).not.toContain("PROM: PROM:");
+
+    const session = createManualCaseSession({
+      id: "manual:arom-prom",
+      dottedDate: "06.12.2026",
+      labels: ["AROM"],
+      titleRaw: "ELCHK A 99008877 陳小明",
+    });
+    session.fields = [{ label: "AROM", content: "functional", evidenceSnippet: "" }];
+    expect(formatCaseProgressText(session)).toContain("AROM: functional");
+  });
 });
