@@ -87,17 +87,38 @@ export function sanitizeChiefComplaintValue(content: string): {
   const clinicalClauses = rawClauses.filter((c) => !PSYCHOSOCIAL_CLAUSE_RE.test(c));
   const pool = clinicalClauses.length > 0 ? clinicalClauses : rawClauses;
 
-  // Prefer `LL weakness` only when condensing multi-clause items (clinical rule: C/O 多數只寫一樣野 多數都係 LL weakness).
-  // When a single concise unilateral complaint like `Rt LL weakness` or `Lt LL weakness` is explicitly written alone, preserve its side!
-  const isMultiClause = pool.length > 1 || (pool[0] ?? "").includes(",");
-  const llWeaknessClause = isMultiClause
-    ? pool.find((c) => /\b(?:bil(?:ateral)?\s+)?ll\s+weakness\b|\blower\s+limb\s+weakness\b/i.test(c))
-    : undefined;
-  let chosen = llWeaknessClause
-    ? /^\s*(?:rt|lt|right|left)\s+(?:ll|lower\s+limb)\s+weakness\s*$/i.test(llWeaknessClause)
-      ? llWeaknessClause
-      : "LL weakness"
-    : (pool[0] ?? trimmed);
+  // Also split compound clauses joined by "and", "&", "+", "with" so verbose LLM C/O strings
+  // like "LL weakness and poor balance" or "LL weakness & Rt knee pain" condense cleanly.
+  const expandedClauses = pool.flatMap((c) =>
+    c
+      .split(/\s*(?:\s+and\s+|\s*&\s*|\s*\+\s*|\s+with\s+)\s*/i)
+      .map((part) => part.trim())
+      .filter(Boolean),
+  );
+  const candidatePool = expandedClauses.length > 0 ? expandedClauses : pool;
+
+  // Clinical rule: ~90% of HBT cases use `LL weakness` as C/O.
+  // Whenever lower limb / leg weakness is present anywhere in C/O, drop all extra words/clauses
+  // and output ONLY `LL weakness` (preserving standalone unilateral `Rt/Lt LL weakness` if specified).
+  const LL_WEAKNESS_RE =
+    /\b(?:(?:mild|moderate|severe|generalized|progressive|bil(?:ateral)?)\s+)*(?:ll|lower\s+limbs?|legs?)\s+weakness\b/i;
+  const UNILATERAL_LL_WEAKNESS_RE =
+    /\b(rt|lt|right|left)\s+(?:ll|lower\s+limb|leg)\s+weakness\b/i;
+
+  const unilateralMatch = candidatePool
+    .map((c) => c.match(UNILATERAL_LL_WEAKNESS_RE))
+    .find((m): m is RegExpMatchArray => Boolean(m));
+  const hasLlWeakness = candidatePool.some((c) => LL_WEAKNESS_RE.test(c));
+
+  let chosen: string;
+  if (unilateralMatch && pool.length === 1 && candidatePool.length === 1) {
+    const side = /^(?:rt|right)$/i.test(unilateralMatch[1]) ? "Rt" : "Lt";
+    chosen = `${side} LL weakness`;
+  } else if (hasLlWeakness) {
+    chosen = "LL weakness";
+  } else {
+    chosen = pool[0] ?? trimmed;
+  }
 
   // Strip parenthetical / inline VAS or NPRS pain scores from C/O
   chosen = chosen
@@ -105,7 +126,7 @@ export function sanitizeChiefComplaintValue(content: string): {
     .replace(INLINE_PAIN_SCORE_RE, "")
     .trim();
 
-  // If still comma-separated into multiple distinct items (e.g. "LL weakness, Rt knee pain, poor balance"), keep primary item
+  // If still comma-separated into multiple distinct items (e.g. "Rt knee pain, poor balance"), keep primary item
   if (chosen.includes(",") && !PENDING_PLACEHOLDER_RE.test(chosen)) {
     const commaParts = chosen
       .split(/\s*,\s*/)
@@ -113,11 +134,11 @@ export function sanitizeChiefComplaintValue(content: string): {
       .filter(Boolean);
     const commaClinical = commaParts.filter((p) => !PSYCHOSOCIAL_CLAUSE_RE.test(p));
     const commaPool = commaClinical.length > 0 ? commaClinical : commaParts;
-    const commaLl = commaPool.find((p) => /\b(?:bil(?:ateral)?\s+)?ll\s+weakness\b|\blower\s+limb\s+weakness\b/i.test(p));
+    const commaLl = commaPool.find((p) => LL_WEAKNESS_RE.test(p));
     chosen = commaLl ? "LL weakness" : (commaPool[0] ?? chosen);
   }
 
-  if (/^(?:bil(?:ateral)?\s+)?(?:ll|lower\s+limb)\s+weakness$/i.test(chosen)) {
+  if (/^(?:(?:mild|moderate|severe|generalized|progressive|bil(?:ateral)?)\s+)*(?:ll|lower\s+limbs?|legs?)\s+weakness$/i.test(chosen)) {
     chosen = "LL weakness";
   }
 
@@ -221,7 +242,7 @@ export function isSubitemCoveredByParent(
 
 export const CLINICAL_COMMON_SENSE_PROMPT_RULES = [
   "物理治療臨床常識推論（必須套用，除非原文明確記載相反情況或需要協助）：",
-  "0) C/O（Chief Complaint 主訴）單一精簡鐵律：C/O 必須只寫 **1 個**最主要主訴（2–4 個英文字以內，最常見為 `LL weakness`，或單一主要問題如 `LBP`、`Rt knee pain`、`poor balance`）。嚴禁在 C/O 用分號 `;` 列出多項清單！嚴禁在 C/O 寫 VAS/NPRS 痛楚分數（如 `6/10` 必須只寫在 `Pain` 欄位）！嚴禁將心理或家居擔憂敘述（如 `worried about fall at home`）寫入 C/O！",
+  "0) C/O（Chief Complaint 主訴）`LL weakness` 9 成優先鐵律：約 90% 社區物理治療個案嘅 C/O 都只係寫 `LL weakness`！只要原文有任何下肢無力、腳無力、腳軟、行路無力、體弱／deconditioning／肌力下降等情況（即 `LL weakness` 適用時），C/O **必須直接只寫 `LL weakness` 兩個字**，絕對唔好加寫其他任何嘢（嚴禁附加 `and ...`、`with ...`、`; ...`、平衡差、痛楚、頭暈、步態、跌倒史或擔憂描述）！只有在完全唔係下肢無力、而係明確單一其他主訴（例如純粹 `LBP`、`Rt knee pain`、`Lt shoulder pain`）時，先寫該單一 2–4 字主訴；嚴禁寫 VAS/NPRS 痛楚分數進 C/O（分數只屬於 `Pain` 欄位），嚴禁寫心理／家居擔憂進 C/O！",
   "1) MFAC 自動推算：若病人能於室內平地獨立步行（不論徒手或使用 stick / quad / quadripod / walking frame / rollator，且無需他人扶持或監督 SBA），而戶外並非獨立步行（例如 Outdoor: WC 或未能在戶外獨立行），MFAC 必須填 VI；若連戶外亦能獨立步行（無需監督或輪椅），MFAC 填 VII；若平地步行需監督／SBA／口頭提示而無需身體接觸扶持，MFAC 填 V；若步行需輕扶／CGA／1 mild A／min A，MFAC 填 IV；若步行需中至高度體重支撐協助（mod A / max A），MFAC 填 III；若不能步行但能獨立坐穩，MFAC 填 Sitter（或 II）；若連坐穩亦不能，MFAC 填 Lyer（或 I）。",
   "2) Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）臨床寫法鐵律：嚴禁單獨填寫含糊形容詞（如 difficult、with difficulty、poor、hard、fair、weak、slow、need help）！必須按物理治療標準寫明 independent（或 independent with frame）或「幾多人幫手＋協助程度／方法」（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist / lifter）。若原文只籠統寫「轉移困難／起身困難／過床需幫手／需協助」而未說明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），讓治療師直接點選 MC！",
   "3) Transfer 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Transfer:` 標題及其 3 個子分項（`Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`）！當原文簡寫 `Transfer independent`、`Transfer 1 mild A`、`Transfer 1 mod A` 等任何整體協助程度，或由獨立步行／自行 Sit to stand 推算轉移能力時，**切勿直接填入 `Transfer` 母欄**！必須將 `Transfer` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing` 三個子分項（若某個子分項另有不同記載，如 `Transfer independent, STS SBA`，則 `Lying<> Sitting: independent`、`Bed<> Chair: independent`、`Sitting<>Standing: SBA`）。",

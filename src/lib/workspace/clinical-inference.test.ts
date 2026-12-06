@@ -440,5 +440,12 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     ]);
     expect(singlePainWithScore.find((f) => f.label === "C/O")?.content).toBe("Rt knee pain");
     expect(singlePainWithScore.find((f) => f.label === "Pain")?.content).toBe("Rt knee pain (VAS 6/10)");
+
+    // 3. Whenever LL weakness is present with connectors/modifiers ("and", "&", "+", "with", "on walking"), condense cleanly to "LL weakness"
+    expect(sanitizeChiefComplaintValue("LL weakness and poor balance").primaryComplaint).toBe("LL weakness");
+    expect(sanitizeChiefComplaintValue("poor balance & lower limb weakness").primaryComplaint).toBe("LL weakness");
+    expect(sanitizeChiefComplaintValue("LL weakness + unsteady gait").primaryComplaint).toBe("LL weakness");
+    expect(sanitizeChiefComplaintValue("mild bilateral LL weakness with fatigue on walking").primaryComplaint).toBe("LL weakness");
+    expect(sanitizeChiefComplaintValue("Rt LL weakness").primaryComplaint).toBe("Rt LL weakness");
   });
 });

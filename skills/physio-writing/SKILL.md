@@ -38,7 +38,7 @@
 28. Walking aids suggestion
 
 ### 臨床常識推論規則
-- C/O（Chief Complaint 主訴）單一精簡規則：`C/O` 必須只寫 **1 個**最主要主訴（2–4 個英文字以內，最常見為 `LL weakness`，或單一主要問題如 `LBP`、`Rt knee pain`、`poor balance`）。嚴禁在 `C/O` 用分號 `;` 列出多項清單；嚴禁在 `C/O` 寫 VAS/NPRS 痛楚分數（如 `6/10` 只屬於 `Pain` 欄位）；亦嚴禁將心理或家居擔憂敘述（如 `worried about fall at home`）寫入 `C/O`。
+- C/O（Chief Complaint 主訴）`LL weakness` 9 成優先規則：約 90% 個案嘅 `C/O` 都係 `LL weakness`。只要 `LL weakness` 適用（原文有任何下肢無力、腳無力、腳軟、行路無力、體弱／deconditioning 等情況），`C/O` 必須只寫 `LL weakness`，切勿加寫其他任何症狀、連接詞（`and`、`&`、`+`、`with`、`;`）或補充描述。只有在完全唔涉及下肢無力、而係明確單一其他主訴（如 `LBP`、`Rt knee pain`、`Lt shoulder pain`）時，先填該單一 2–4 字主訴；嚴禁在 `C/O` 寫 VAS/NPRS 痛楚分數（分數只屬於 `Pain` 欄位）或心理／家居擔憂敘述。
 - MFAC 分級常識：識自己室內平地行（包括徒手或用 stick / quad / frame / rollator，無需他人扶持或監督 SBA）而戶外坐輪椅或未能獨立行 → `MFAC: VI`；連戶外都能獨立行 → `MFAC: VII`；平地行需監督／SBA → `MFAC: V`；需輕扶／CGA／1 mild A → `MFAC: IV`；需 mod A / max A 支撐體重 → `MFAC: III`；坐得穩但不能行 → `MFAC: Sitter`；長期臥床不能坐 → `MFAC: Lyer`。
 - Transfer（以及 `Bed<> Chair`、`Sitting<>Standing`、`Lying<> Sitting`、`Toilet`、`Bed mobility`）協助程度寫法規則：絕對不可單寫含糊字眼如 `difficult`、`poor`、`hard`、`fair`、`weak`、`slow` 或 `need help`；必須寫明 `independent`（或 `independent with frame`），或者寫明「幾多人幫手＋點幫手法」（例如 `supervision`、`SBA`、`CGA`、`1 min A`、`1 mild A`、`1 mild A with frame`、`1 mod A`、`1 mod A with frame`、`1 max A`、`2 mod A`、`2 max A`、`dependent with hoist`）。若原文只籠統寫「轉移困難／起身困難／需協助」而未講明協助人數及程度，必須寫 `[待確認: Transfer 協助人數及程度]`，讓治療師一鍵揀 MC。
 - Transfer 子分項優先規則：接近 90% 情況只需要輸出 `Transfer:` 標題及其 3 個子分項（`Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`）。當紀錄寫 `Transfer independent` 或其他整體程度（如 `Transfer 1 mild A`），或病人能自行完成 Sit to stand／獨立室內步行時，切勿直接填入 `Transfer` 母欄，必須將 `Transfer` 母欄留空，並把對應程度拆入 `Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`（若個別子項有不同記載如 `STS SBA` 則保留該子項）。僅在治療師事後手動填寫 `Transfer` 母欄時，匯出才只輸出母欄而省略子分項。
