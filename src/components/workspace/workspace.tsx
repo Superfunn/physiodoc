@@ -7,6 +7,7 @@ import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
 import { EmsScorer } from "@/components/workspace/ems-scorer";
+import { StrokePowerPicker } from "@/components/workspace/stroke-power-picker";
 import { StaticSettingsPanel } from "@/components/workspace/static-settings-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -88,6 +89,7 @@ import {
   isSubitemCoveredByParent,
 } from "@/lib/workspace/clinical-inference";
 import { isHbtRefused } from "@/lib/workspace/hbt";
+import { isStrokePowerFormat } from "@/lib/workspace/stroke-power";
 import { parsePastedProgress, type PastedField } from "@/lib/workspace/paste-progress";
 import {
   detectPendingPlaceholders,
@@ -207,6 +209,7 @@ export function Workspace() {
   const [exportError, setExportError] = useState("");
   const [busy, setBusy] = useState("");
   const [emsWarningPending, setEmsWarningPending] = useState<{ progressOnly: boolean; acknowledge: boolean } | null>(null);
+  const [strokePowerOpenCaseId, setStrokePowerOpenCaseId] = useState<string | null>(null);
 
   // Multi-Case Batch State
   const [activeCaseId, setActiveCaseId] = useState<string>(() => "manual:initial");
@@ -2357,10 +2360,14 @@ export function Workspace() {
                     const preset = getPresetForField(field.label, field.suggestedOptions);
                     const fieldMeta = getProgressFieldMeta(field.label);
                     const isMxField = fieldMeta.rank >= 900;
+                    const isPowerField = /^power\b/i.test(field.label.trim());
+                    const isStrokePowerOpen = isPowerField && strokePowerOpenCaseId === activeCaseId;
+                    const isStrokePowerFilled = isPowerField && isStrokePowerFormat(field.content);
                     const mxGroups = isMxField ? getMxOptionGroups(field.suggestedOptions) : null;
                     const showChips =
                       (isMxField || preset.options.length > 0) &&
                       (Boolean(expandedMcLabels[field.label]) ||
+                        isStrokePowerOpen ||
                         (mcDisplayMode === "all"
                           ? true
                           : mcDisplayMode === "none"
@@ -2372,7 +2379,7 @@ export function Workspace() {
                         key={field.label}
                         className={cn(
                           "rounded-md border p-2 text-xs transition-colors",
-                          isMxField ? "md:col-span-2" : "",
+                          isMxField || isStrokePowerOpen ? "md:col-span-2" : "",
                           fieldMeta.parentGroup ? "border-l-4 border-l-slate-300" : "",
                           isPending
                             ? "border-amber-300 bg-amber-50/35"
@@ -2393,6 +2400,20 @@ export function Workspace() {
                           <div className="flex items-center gap-1">
                             {preset.additive ? (
                               <span className="text-[10px] text-muted-foreground">可多選</span>
+                            ) : null}
+                            {isPowerField && !showChips ? (
+                              <button
+                                type="button"
+                                onClick={() => setStrokePowerOpenCaseId(activeCaseId)}
+                                className={cn(
+                                  "rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+                                  isStrokePowerFilled
+                                    ? "border-teal-500/60 bg-teal-50 text-teal-900 hover:bg-teal-100"
+                                    : "border-border bg-muted/40 text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                中風 6-Joint
+                              </button>
                             ) : null}
                             {preset.options.length > 0 &&
                             (mcDisplayMode === "none" || (mcDisplayMode === "auto" && !isPending)) ? (
@@ -2660,32 +2681,92 @@ export function Workspace() {
                                 </button>
                               );
                             })}
+                            {isPowerField ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStrokePowerOpenCaseId((prev) => (prev === activeCaseId ? null : activeCaseId))
+                                }
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                                  isStrokePowerOpen || isStrokePowerFilled
+                                    ? "border-teal-600 bg-teal-600 text-white hover:bg-teal-700"
+                                    : "border-teal-400/80 bg-teal-50/80 text-teal-900 hover:border-teal-600 hover:bg-teal-100/80",
+                                )}
+                              >
+                                {isStrokePowerFilled ? <Check className="h-2.5 w-2.5" /> : null}
+                                {isStrokePowerOpen
+                                  ? "收起中風 6-Joint"
+                                  : isStrokePowerFilled
+                                    ? "中風個案（6-Joint・已填）"
+                                    : "中風個案（6-Joint 仔細輸入）"}
+                              </button>
+                            ) : null}
                           </div>
                         ) : null}
 
-                        <Input
-                          className="h-7 bg-white text-xs"
-                          placeholder={showChips ? "點選上方 MC 選項，或直接打字輸入…" : "直接打字輸入…"}
-                          value={field.content}
-                          onFocus={() => setActiveLabel(field.label)}
-                          onBlur={() => setFields((current) => applyClinicalCommonSense(current, { preserveDirectParents: true }))}
-                          onChange={(event) => {
-                            const val = event.target.value;
-                            if (isMxField && isHbtRefused(val)) {
-                              setGalleryOpen(false);
-                              if ((exercisePlan?.items.length ?? 0) === 0) {
-                                setExercisePlan({ fileName: "assembled", items: [] });
-                              }
-                            }
-                            setFields(
-                              touch(
-                                fields.map((item) =>
-                                  item.label === field.label ? { ...item, content: val } : item,
+                        {isStrokePowerOpen ? (
+                          <div className="mb-2">
+                            <StrokePowerPicker
+                              value={field.content}
+                              onClose={() => setStrokePowerOpenCaseId(null)}
+                              onChange={(nextVal) => {
+                                setFields(
+                                  touch(
+                                    fields.map((item) =>
+                                      item.label === field.label ? { ...item, content: nextVal } : item,
+                                    ),
+                                  ),
+                                );
+                              }}
+                            />
+                          </div>
+                        ) : null}
+
+                        {isPowerField && field.content.includes("\n") ? (
+                          <Textarea
+                            rows={3}
+                            className="min-h-[4.5rem] bg-white font-mono text-xs leading-snug"
+                            placeholder="點選上方 MC 選項，或開啟中風 6-Joint 選單輸入…"
+                            value={field.content}
+                            onFocus={() => setActiveLabel(field.label)}
+                            onBlur={() => setFields((current) => applyClinicalCommonSense(current, { preserveDirectParents: true }))}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              setFields(
+                                touch(
+                                  fields.map((item) =>
+                                    item.label === field.label ? { ...item, content: val } : item,
+                                  ),
                                 ),
-                              ),
-                            );
-                          }}
-                        />
+                              );
+                            }}
+                          />
+                        ) : (
+                          <Input
+                            className="h-7 bg-white text-xs"
+                            placeholder={showChips ? "點選上方 MC 選項，或直接打字輸入…" : "直接打字輸入…"}
+                            value={field.content}
+                            onFocus={() => setActiveLabel(field.label)}
+                            onBlur={() => setFields((current) => applyClinicalCommonSense(current, { preserveDirectParents: true }))}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              if (isMxField && isHbtRefused(val)) {
+                                setGalleryOpen(false);
+                                if ((exercisePlan?.items.length ?? 0) === 0) {
+                                  setExercisePlan({ fileName: "assembled", items: [] });
+                                }
+                              }
+                              setFields(
+                                touch(
+                                  fields.map((item) =>
+                                    item.label === field.label ? { ...item, content: val } : item,
+                                  ),
+                                ),
+                              );
+                            }}
+                          />
+                        )}
                       </div>
                     );
                   };

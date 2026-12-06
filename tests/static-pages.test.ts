@@ -13,7 +13,7 @@ import {
   loadBrowserSettings,
   saveBrowserSettings,
 } from "@/lib/browser/settings";
-import { validateBatchCasesBeforeExport } from "@/lib/batch/bundle";
+import { formatCaseProgressText, validateBatchCasesBeforeExport } from "@/lib/batch/bundle";
 import { createManualCaseSession } from "@/lib/batch/state";
 import { baseDocx, buildProgressDocxCore } from "@/lib/docx/progress-core";
 import { visibleText } from "@/lib/docx/ooxml";
@@ -21,6 +21,7 @@ import { preflightDocx } from "@/lib/docx/preflight";
 import { readLocalConfig } from "@/lib/config";
 import { assembleExerciseDocx } from "@/lib/exercise/assemble";
 import { exportCaseFiles } from "@/lib/workspace/export-case";
+import { formatStrokePowerText, parseStrokePowerText } from "@/lib/workspace/stroke-power";
 
 function makeMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -417,5 +418,50 @@ describe("assets pack zip parser and browser-safe docx export", () => {
     session.fields = session.fields.map((f) => (f.label === "EMS" ? { ...f, content: "15/20" } : f));
     const issuesAfter = validateBatchCasesBeforeExport([session]);
     expect(issuesAfter).toHaveLength(0);
+  });
+
+  it("formats, round-trips, and exports bilateral 6-joint stroke Power with tab-aligned columns in Word and plain text", () => {
+    const formatted = formatStrokePowerText({
+      rUl: ["4", "3", "3"],
+      lUl: ["4", "3", "3"],
+      rLl: ["3", "3", "3+"],
+      lLl: ["3", "3+", "3"],
+    });
+    expect(formatted.split("\n")).toHaveLength(3);
+
+    const parsed = parseStrokePowerText(formatted);
+    expect(parsed).toEqual({
+      rUl: ["4", "3", "3"],
+      lUl: ["4", "3", "3"],
+      rLl: ["3", "3", "3+"],
+      lLl: ["3", "3+", "3"],
+    });
+
+    const docx = buildProgressDocxCore({
+      config: readLocalConfig(null),
+      name: "陳小明",
+      caseNumber: "99008877",
+      date: "06.12.2026",
+      fields: [{ label: "Power", content: formatted }],
+      logoBytes: null,
+    });
+    expect(preflightDocx(new Uint8Array(docx), { caseNumber: "99008877" }).ok).toBe(true);
+    const xml = new PizZip(docx).file("word/document.xml")?.asText() ?? "";
+    expect(xml).toContain("<w:tab/>");
+    expect(xml).toContain("4/3/3");
+    expect(xml).toContain("3/3/3+");
+    expect(xml).toContain("3/3+/3");
+
+    const session = createManualCaseSession({
+      id: "manual:stroke-power",
+      dottedDate: "06.12.2026",
+      labels: ["Power"],
+      titleRaw: "ELCHK A 99008877 陳小明",
+    });
+    session.fields = [{ label: "Power", content: formatted, evidenceSnippet: "" }];
+    const plain = formatCaseProgressText(session);
+    expect(plain).toContain("Power:\nR");
+    expect(plain).toContain("3/3/3+");
+    expect(plain).toContain("3/3+/3");
   });
 });

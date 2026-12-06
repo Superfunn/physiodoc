@@ -213,6 +213,11 @@ export function formatCaseProgressText(
       continue;
     }
 
+    if ((norm === "power" || norm.startsWith("power")) && val.includes("\n")) {
+      bodyLines.push("Power:", ...val.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean));
+      continue;
+    }
+
     bodyLines.push(`${field.label}: ${val}`);
   }
 

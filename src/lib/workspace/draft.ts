@@ -232,7 +232,10 @@ function isVagueTransferSuggestedOption(label: string, opt: string): boolean {
 }
 
 function hasMmtGrade(value: string): boolean {
-  return /(?:^|[\s:：,，;；])[0-5]\s*[+-]?(?:\s*\/\s*5)?(?=$|[\s,，;；])/.test(value);
+  return (
+    /(?:^|[\s:：,，;；])[0-5]\s*[+-]?(?:\s*\/\s*5)?(?=$|[\s,，;；])/.test(value) ||
+    /(?:^|[\s:：])[0-5-][+-]?\s*\/\s*[0-5-][+-]?\s*\/\s*[0-5-][+-]?(?=$|\s)/.test(value)
+  );
 }
 
 function cleanDraftText(value: string): string {

@@ -189,7 +189,14 @@ const CANONICAL_SLOTS: OrderedSlot[] = [
   },
   {
     key: "power",
-    render: (val) => [`Power:${val ? ` ${stripLeadingPrefix(val, "Power")}` : ""}`],
+    render: (val) => {
+      if (!val) return ["Power:"];
+      const cleaned = stripLeadingPrefix(val, "Power");
+      if (!cleaned) return ["Power:"];
+      const lines = splitLines(cleaned);
+      if (lines.length <= 1) return [`Power: ${lines[0] ?? cleaned}`];
+      return ["Power:", ...lines];
+    },
   },
   {
     key: "bed_mobility",
@@ -442,10 +449,19 @@ function renderMx(val: string): string[] {
   return [`Mx:${parts[0]}`, ...parts.slice(1)];
 }
 
+const TWO_COLUMN_MMT_LINE_RE = /^((?:R(?:t)?|[0-5-][+-]?(?:\/[0-5-][+-]?){2}))(?:\t|\s{2,})((?:L(?:t)?|[0-5-][+-]?(?:\/[0-5-][+-]?){2}))$/i;
+
 function clinicalLineXml(text: string): string {
-  const pPr = `<w:pPr><w:widowControl w:val="0"/><w:pBdr><w:top w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:left w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:bottom w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:right w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:between w:val="nil" w:color="000000" w:sz="0" w:space="0"/></w:pBdr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:b w:val="0"/><w:bCs w:val="0"/><w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="222222"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="zh-TW"/></w:rPr></w:pPr>`;
+  const rPr = `<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:b w:val="0"/><w:bCs w:val="0"/><w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="222222"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="zh-TW"/></w:rPr>`;
+  const pBdr = `<w:pBdr><w:top w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:left w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:bottom w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:right w:val="nil" w:color="000000" w:sz="0" w:space="0"/><w:between w:val="nil" w:color="000000" w:sz="0" w:space="0"/></w:pBdr>`;
+  const pPr = `<w:pPr><w:widowControl w:val="0"/>${pBdr}${rPr}</w:pPr>`;
   if (!text) return `<w:p>${pPr}</w:p>`;
-  return `<w:p>${pPr}<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:b w:val="0"/><w:bCs w:val="0"/><w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="222222"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="zh-TW"/></w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
+  const twoCol = text.trim().match(TWO_COLUMN_MMT_LINE_RE);
+  if (twoCol) {
+    const pPrTabbed = `<w:pPr><w:widowControl w:val="0"/>${pBdr}<w:tabs><w:tab w:val="left" w:pos="2160"/></w:tabs>${rPr}</w:pPr>`;
+    return `<w:p>${pPrTabbed}<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(twoCol[1])}</w:t></w:r><w:r>${rPr}<w:tab/></w:r><w:r>${rPr}<w:t xml:space="preserve">${escapeXml(twoCol[2])}</w:t></w:r></w:p>`;
+  }
+  return `<w:p>${pPr}<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
 }
 
 function buildSignatureParagraphs(staffSignature: string): string[] {
