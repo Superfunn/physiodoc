@@ -814,12 +814,31 @@ export function Workspace() {
   }
 
   function clearCase() {
+    const oldCaseId = activeCaseIdRef.current;
     const freshManual = createManualCaseSession({
-      dottedDate: todayInHongKong().dotted,
+      dottedDate: isoToDotted(calendarDate) || todayInHongKong().dotted,
       labels,
     });
+    const nextSessions: Record<string, CaseSession> = {
+      ...sessionsByIdRef.current,
+    };
+    delete nextSessions[oldCaseId];
+    nextSessions[freshManual.id] = freshManual;
+    sessionsByIdRef.current = nextSessions;
+
+    setSelectedCaseIds((prev) => prev.filter((id) => id !== oldCaseId));
+    setSessionsById((prev) => {
+      const updated = { ...prev };
+      delete updated[oldCaseId];
+      updated[freshManual.id] = freshManual;
+      return updated;
+    });
+    setStrokePowerOpenCaseId(null);
+    setEditingDescIndex(null);
+    setPasteMode(false);
+    setFactsOpen(false);
+    setCopiedHint("");
     hydrateEditorFromSession(freshManual);
-    setSessionsById((prev) => ({ ...prev, [freshManual.id]: freshManual }));
   }
 
   function requestReplace(next: () => void) {
@@ -1742,8 +1761,8 @@ export function Workspace() {
           ) : null}
           <Button
             variant="outline"
-            onClick={() => requestReplace(clearCase)}
-            title="清空目前畫面中的病人資料與欄位，重新填寫一份空白表單"
+            onClick={clearCase}
+            title="徹底清空目前這宗個案的資料、已填欄位與暫存快取，回到空白表單"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             重置目前表單
