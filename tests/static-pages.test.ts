@@ -20,6 +20,7 @@ import { visibleText } from "@/lib/docx/ooxml";
 import { preflightDocx } from "@/lib/docx/preflight";
 import { readLocalConfig } from "@/lib/config";
 import { assembleExerciseDocx } from "@/lib/exercise/assemble";
+import { createCustomExerciseBlockId } from "@/lib/exercise/types";
 import { exportCaseFiles } from "@/lib/workspace/export-case";
 import { formatStrokePowerText, parseStrokePowerText } from "@/lib/workspace/stroke-power";
 
@@ -499,5 +500,52 @@ describe("assets pack zip parser and browser-safe docx export", () => {
     });
     session.fields = [{ label: "AROM", content: "functional", evidenceSnippet: "" }];
     expect(formatCaseProgressText(session)).toContain("AROM: functional");
+  });
+
+  it("includes clinician custom exercise remark in exported exercise Word remarks", () => {
+    const assembled = assembleExerciseDocx({
+      templates: [],
+      blocks: [],
+      items: [
+        {
+          blockId: createCustomExerciseBlockId(),
+          dose: "每日兩次",
+          laterality: "",
+          description: "自訂練習\n保持呼吸順暢",
+        },
+      ],
+    });
+    const exported = exportCaseFiles({
+      facts: {
+        orgCode: "ELCHK",
+        categoryLetter: "A",
+        caseNumber: "99008877",
+        name: "陳小明",
+        address: "",
+        date: "06.12.2026",
+        diagnosis: "",
+        surgeryDate: "",
+        side: "未指定",
+        weightBearing: "FWB",
+        assistance: "",
+        contraindications: "",
+      },
+      fields: [{ label: "C/O", content: "LL weakness" }],
+      config: readLocalConfig(null),
+      logoBytes: null,
+      template: assembled,
+      equipment: { bandColor: "黃色", sandbagWeight: "2LBS" },
+      customRemark: "需有家人從旁陪同，站立時扶穩椅背",
+      progressOnly: false,
+    });
+    expect(exported.ok).toBe(true);
+    if (exported.ok) {
+      const exFile = exported.files.find((f) => f.filename.includes("Exercsie"));
+      expect(exFile).toBeTruthy();
+      const exText = visibleText(new PizZip(exFile!.bytes).file("word/document.xml")?.asText() ?? "");
+      expect(exText).toContain("需有家人從旁陪同，站立時扶穩椅背");
+      expect(exText).toContain("黃色橡筋");
+      expect(exText).toContain("2LBS 沙包");
+    }
   });
 });

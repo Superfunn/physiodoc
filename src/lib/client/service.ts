@@ -81,6 +81,7 @@ export type ClientExportRequest = {
   exerciseItems?: Array<{ name: string; dose: string }>;
   exerciseBlocks?: ExercisePrescription[];
   equipment?: EquipmentSelection;
+  customRemark?: string;
   phone?: string;
   acknowledgeConflict?: boolean;
   progressOnly?: boolean;
@@ -531,6 +532,7 @@ export async function requestClientExport(input: ClientExportRequest): Promise<C
     template: assembled ?? legacyTemplateBytes ?? null,
     exerciseItems: assembled ? undefined : input.exerciseItems,
     equipment: input.equipment,
+    customRemark: input.customRemark,
     meta: assembled ? null : legacyMeta,
     phone: input.phone,
     acknowledgeConflict: input.acknowledgeConflict,

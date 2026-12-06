@@ -144,6 +144,7 @@ function isActiveSessionEditorEqual(existing: CaseSession | undefined, next: Cas
     existing.replaceIndex === next.replaceIndex &&
     existing.bandColor === next.bandColor &&
     existing.sandbagWeight === next.sandbagWeight &&
+    (existing.exerciseRemark ?? "") === (next.exerciseRemark ?? "") &&
     existing.pasted === next.pasted &&
     existing.dirty === next.dirty &&
     existing.conflictAck === next.conflictAck &&
@@ -191,6 +192,7 @@ export function Workspace() {
   const [editingDescIndex, setEditingDescIndex] = useState<number | null>(null);
   const [bandColor, setBandColor] = useState<BandColorChoice>("");
   const [sandbagWeight, setSandbagWeight] = useState<SandbagWeightChoice>("");
+  const [exerciseRemark, setExerciseRemark] = useState("");
 
   const [dirty, setDirty] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -524,6 +526,7 @@ export function Workspace() {
       replaceIndex,
       bandColor,
       sandbagWeight,
+      exerciseRemark,
       pasted,
       dirty,
       conflictAck,
@@ -558,6 +561,7 @@ export function Workspace() {
     setReplaceIndex(session.replaceIndex);
     setBandColor(session.bandColor);
     setSandbagWeight(session.sandbagWeight);
+    setExerciseRemark(session.exerciseRemark ?? "");
     setPasted(session.pasted);
     setDirty(session.dirty);
     setConflictAck(session.conflictAck);
@@ -597,6 +601,7 @@ export function Workspace() {
         replaceIndex,
         bandColor,
         sandbagWeight,
+        exerciseRemark,
         pasted,
         dirty,
         conflictAck,
@@ -629,6 +634,7 @@ export function Workspace() {
     replaceIndex,
     bandColor,
     sandbagWeight,
+    exerciseRemark,
     pasted,
     dirty,
     conflictAck,
@@ -1330,6 +1336,7 @@ export function Workspace() {
       exerciseItems: legacyItems,
       exerciseBlocks: !progressOnly && blockItems.length > 0 ? blockItems : undefined,
       equipment: { bandColor, sandbagWeight },
+      customRemark: exerciseRemark,
       acknowledgeConflict: acknowledge,
       progressOnly,
     });
@@ -1647,6 +1654,7 @@ export function Workspace() {
       replaceIndex,
       bandColor,
       sandbagWeight,
+      exerciseRemark,
       pasted,
       dirty,
       conflictAck,
@@ -1678,6 +1686,7 @@ export function Workspace() {
     replaceIndex,
     bandColor,
     sandbagWeight,
+    exerciseRemark,
     pasted,
     dirty,
     conflictAck,
@@ -1702,6 +1711,7 @@ export function Workspace() {
     clinicalContext: clinicalContextForRemarks,
     bandColor,
     sandbagWeight,
+    customRemark: exerciseRemark,
   });
   const activeField = fields.find((field) => field.label === activeLabel);
   const resolvedEntries = Object.entries(resolvedHistory);
@@ -3023,6 +3033,33 @@ export function Workspace() {
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 items-center gap-1 border-t border-border/60 pt-1.5 sm:grid-cols-[5.5rem_minmax(0,1fr)] sm:gap-2">
+                <span className="font-semibold text-foreground">注意事項</span>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    className="h-7 flex-1 bg-white text-xs"
+                    placeholder="輸入運動圖備註／注意事項（會直接印於 Word 備註欄），例如：需有家人陪同、站立運動時扶穩椅背…"
+                    value={exerciseRemark}
+                    onChange={(event) => {
+                      setExerciseRemark(event.target.value);
+                      setDirty(true);
+                    }}
+                  />
+                  {exerciseRemark.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExerciseRemark("");
+                        setDirty(true);
+                      }}
+                      className="rounded border border-border bg-white px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      清空
+                    </button>
+                  ) : null}
                 </div>
               </div>
 

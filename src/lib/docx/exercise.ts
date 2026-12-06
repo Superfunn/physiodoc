@@ -18,6 +18,7 @@ export type ExerciseFields = {
   assistance?: string;
   bandColor?: string;
   sandbagWeight?: string;
+  customRemark?: string;
 };
 
 export function applyExerciseTemplate(template: BinaryBytes, input: ExerciseFields): Buffer {

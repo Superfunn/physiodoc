@@ -27,6 +27,7 @@ export function buildStructuredRemarks(input: {
   assistance?: string;
   bandColor?: string;
   sandbagWeight?: string;
+  customRemark?: string;
 }): string {
   const cleanSide = input.side?.trim() ?? "";
   const sideSegment = shouldShowAffectedSideInRemarks(input) ? `患側${cleanSide}` : "";
@@ -45,9 +46,14 @@ export function buildStructuredRemarks(input: {
     sandbagWeight: input.sandbagWeight,
   });
 
+  const cleanCustom = (input.customRemark ?? "")
+    .trim()
+    .replace(/^[;；,，\s]+|[;；\s]+$/g, "");
+
   const sections: string[] = [];
   if (clinicalParts.length > 0) sections.push(clinicalParts.join("，"));
   sections.push(...equipmentParts);
+  if (cleanCustom) sections.push(cleanCustom);
   return sections.join("；");
 }
 

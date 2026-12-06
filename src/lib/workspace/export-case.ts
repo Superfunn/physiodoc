@@ -23,6 +23,7 @@ export type ExportRequest = {
   template?: BinaryBytes | null;
   exerciseItems?: Array<{ name: string; dose: string }>;
   equipment?: EquipmentSelection;
+  customRemark?: string;
   meta?: TemplateMeta | null;
   phone?: string;
   acknowledgeConflict?: boolean;
@@ -74,6 +75,7 @@ export function exportCaseFiles(input: ExportRequest): ExportResult {
       assistance: input.facts.assistance,
       bandColor: input.equipment?.bandColor,
       sandbagWeight: input.equipment?.sandbagWeight,
+      customRemark: input.customRemark,
     });
     files.push({
       filename: exerciseFilename({ caseNumber: input.facts.caseNumber, name: input.facts.name, date: input.facts.date }),

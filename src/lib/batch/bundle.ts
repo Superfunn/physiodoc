@@ -405,6 +405,7 @@ export type ExportCasePayload = {
     description?: string;
   }>;
   equipment?: { bandColor: string; sandbagWeight: string };
+  customRemark?: string;
   acknowledgeConflict?: boolean;
   progressOnly?: boolean;
 };
@@ -496,6 +497,7 @@ export async function bundleBatchProductsZip(params: {
         bandColor: session.bandColor,
         sandbagWeight: session.sandbagWeight,
       },
+      customRemark: session.exerciseRemark,
       acknowledgeConflict: acknowledgeConflicts || session.conflictAck,
       progressOnly,
     };

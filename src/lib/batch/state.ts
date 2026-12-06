@@ -56,6 +56,7 @@ export type CaseSession = {
   replaceIndex: number | null;
   bandColor: BandColorChoice;
   sandbagWeight: SandbagWeightChoice;
+  exerciseRemark?: string;
   pasted: string;
   dirty: boolean;
   conflictAck: boolean;
@@ -125,6 +126,7 @@ export function createManualCaseSession(params: {
     replaceIndex: null,
     bandColor: "",
     sandbagWeight: "",
+    exerciseRemark: "",
     pasted: "",
     dirty: false,
     conflictAck: false,
@@ -169,6 +171,7 @@ export function createCaseSessionFromEvent(params: {
     replaceIndex: null,
     bandColor: "",
     sandbagWeight: "",
+    exerciseRemark: "",
     pasted: "",
     dirty: false,
     conflictAck: false,
@@ -414,6 +417,7 @@ export function deserializeBatchState(raw: string | null | undefined): {
       if ("pdfUrl" in legacy) delete (clean as Record<string, unknown>).pdfUrl;
       sessionsById[item.id] = {
         ...clean,
+        exerciseRemark: typeof clean.exerciseRemark === "string" ? clean.exerciseRemark : "",
         blocks: [],
       };
     }

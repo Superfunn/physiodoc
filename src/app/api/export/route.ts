@@ -20,6 +20,7 @@ export async function POST(request: Request) {
     exerciseItems?: Array<{ name: string; dose: string }>;
     exerciseBlocks?: ExercisePrescription[];
     equipment?: EquipmentSelection;
+    customRemark?: string;
     phone?: string;
     acknowledgeConflict?: boolean;
     progressOnly?: boolean;
@@ -45,6 +46,7 @@ export async function POST(request: Request) {
     template: assembled ?? template?.bytes ?? null,
     exerciseItems: assembled ? undefined : body.exerciseItems,
     equipment: body.equipment,
+    customRemark: body.customRemark,
     meta: assembled ? null : (template?.meta ?? null),
     phone: body.phone,
     acknowledgeConflict: body.acknowledgeConflict,
