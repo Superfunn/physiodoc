@@ -362,7 +362,7 @@ const LABEL_PRESETS: Array<{ match: (norm: string, prevBalance?: string) => bool
     },
   },
   {
-    match: (n) => n === "walking" || n === "indoor",
+    match: (n) => n === "indoor",
     preset: {
       options: [
         "independent without aid",

@@ -203,8 +203,7 @@ export function isParentFieldCoveredBySubitems(
     return subs.every(isCleanlyFilled) || subs.some(isCleanlyFilled);
   }
   if (norm === "walking") {
-    const subs = [findVal("indoor"), findVal("outdoor")];
-    return subs.some(isCleanlyFilled);
+    return fields.some((f) => /^(?:indoor|outdoor)$/i.test(f.label.trim()));
   }
   if (norm === "sitting balance") {
     return isCleanlyFilled(findVal("sitting balance (static)")) && isCleanlyFilled(findVal("sitting balance (dynamic)"));
@@ -248,6 +247,7 @@ export const CLINICAL_COMMON_SENSE_PROMPT_RULES = [
   "3) Transfer 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Transfer:` 標題及其 3 個子分項（`Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`）！當原文簡寫 `Transfer independent`、`Transfer 1 mild A`、`Transfer 1 mod A` 等任何整體協助程度，或由獨立步行／自行 Sit to stand 推算轉移能力時，**切勿直接填入 `Transfer` 母欄**！必須將 `Transfer` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing` 三個子分項（若某個子分項另有不同記載，如 `Transfer independent, STS SBA`，則 `Lying<> Sitting: independent`、`Bed<> Chair: independent`、`Sitting<>Standing: SBA`）。",
   "4) Bed mobility 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Bed mobility:` 標題及其 2 個子分項（`Turning`、`Bridging`）！當原文簡寫 `Bed mobility independent`、`Bed mobility 1 mod A` 等任何整體協助程度，或由能步行／獨立轉移推算床上活動能力時，**切勿直接填入 `Bed mobility` 母欄**！必須將 `Bed mobility` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Turning` 與 `Bridging` 兩個子分項（若某子分項另有不同記載則各自填寫）。",
   "5) Standing balance（助行架／Rollator 鐵律）：只要病人使用 **frame / walking frame / rollator（助行架／有轆助行架）** 步行，`Standing balance (Static)` 與 `Standing balance (Dynamic)`（及 `Standing balance`）**一定係 `poor`**！切勿填寫 `fair`、`sat` 或 `good`。",
+  "6) Walking 標題規則：`Walking` 僅為標題（Topic 名），當欄位清單包含 `Indoor` 與 `Outdoor` 時，`Walking` 必須留空字串 `\"\"`，把室內及戶外步行能力分別填入 `Indoor` 與 `Outdoor`。",
 ].join("\n");
 
 /**
@@ -376,6 +376,18 @@ export function applyClinicalCommonSense<T extends InferableField>(
   const walkingField = findField("walking");
   const indoorField = findField("indoor");
   const outdoorField = findField("outdoor");
+
+  // 0. Walking is a topic header when Indoor / Outdoor sub-fields exist: unpack any direct Walking text into Indoor and keep Walking blank.
+  if (walkingField && (indoorField || outdoorField)) {
+    const rawWalking = walkingField.content.trim();
+    if (rawWalking) {
+      if (indoorField && !indoorField.content.trim()) {
+        indoorField.content = rawWalking.replace(/^indoor\s*[:：]\s*/i, "").trim();
+        indoorField.evidenceSnippet = indoorField.evidenceSnippet || walkingField.evidenceSnippet;
+      }
+      walkingField.content = "";
+    }
+  }
 
   // 1. Infer MFAC if blank
   let effectiveMfac = (mfacField?.content ?? "").trim();

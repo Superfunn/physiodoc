@@ -389,8 +389,17 @@ export function Workspace() {
   const visibleFields = useMemo(() => {
     const active = fields.filter((field) => !isSubitemCoveredByParent(field.label, fields));
     if (progressFilter === "all") return active;
+    const hasPendingWalkingSub = active.some(
+      (f) =>
+        /^(?:indoor|outdoor)$/i.test(f.label.trim()) &&
+        (!f.content.trim() ||
+          /\[(?:待確認|待填寫|TODO|待填)/i.test(f.content) ||
+          /_{3,}/.test(f.content) ||
+          f.label === activeLabel),
+    );
     return active.filter(
       (field) =>
+        (field.label.trim().toLowerCase() === "walking" && hasPendingWalkingSub) ||
         (!field.content.trim() && !isParentFieldCoveredBySubitems(field.label, fields)) ||
         /\[(?:待確認|待填寫|TODO|待填)/i.test(field.content) ||
         /_{3,}/.test(field.content) ||
@@ -2428,6 +2437,22 @@ export function Workspace() {
                   const afterEms = splitIdx >= 0 ? nonEmsFields.slice(splitIdx) : [];
 
                   const renderFieldCard = (field: PastedField) => {
+                    const isWalkingTopicHeader =
+                      field.label.trim().toLowerCase() === "walking" &&
+                      fields.some((f) => /^(?:indoor|outdoor)$/i.test(f.label.trim()));
+                    if (isWalkingTopicHeader) {
+                      return (
+                        <div
+                          key={field.label}
+                          className="flex items-center justify-between rounded-md border border-border/70 bg-slate-100/80 px-2.5 py-1.5 text-xs md:col-span-2"
+                        >
+                          <span className="font-semibold text-foreground">{field.label}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            標題（請填寫下方 Indoor／Outdoor）
+                          </span>
+                        </div>
+                      );
+                    }
                     const isCoveredBySubitems =
                       !field.content.trim() && isParentFieldCoveredBySubitems(field.label, fields);
                     const isPending =

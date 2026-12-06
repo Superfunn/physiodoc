@@ -474,5 +474,17 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     ]);
     expect(withStick.find((f) => f.label === "Standing balance (Static)")?.content).toBe("fair");
     expect(withStick.find((f) => f.label === "Standing balance (Dynamic)")?.content).toBe("fair");
+
+    // Walking is a topic header when Indoor/Outdoor exist: no MC options, and direct Walking text unpacks to Indoor
+    expect(getPresetForField("Walking").options).toEqual([]);
+    expect(getPresetForField("Indoor").options).toContain("independent with stick");
+    const unpackedWalking = applyClinicalCommonSense([
+      { label: "Walking", content: "independent with stick" },
+      { label: "Indoor", content: "" },
+      { label: "Outdoor", content: "WC" },
+    ]);
+    expect(unpackedWalking.find((f) => f.label === "Walking")?.content).toBe("");
+    expect(unpackedWalking.find((f) => f.label === "Indoor")?.content).toBe("independent with stick");
+    expect(unpackedWalking.find((f) => f.label === "Outdoor")?.content).toBe("WC");
   });
 });

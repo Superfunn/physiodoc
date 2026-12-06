@@ -80,7 +80,7 @@ export async function draftProgress(input: {
         "欄位 content 必須用英文，寫成物理治療進度紀錄的短句，不要寫中文，不要寫完整段落。沿用治療師的用字，例如 Walking 寫 indoor walking with stick，C/O 寫 LL weakness，Sitting<>Standing 寫 1 mild A。Sitting balance (Static)、Sitting balance (Dynamic)、Standing balance (Static)、Standing balance (Dynamic) 四欄必須分開各自只填單一等級（如 good、sat、fair、poor），不可合併在同一格。",
         "C/O（Chief Complaint 主訴）`LL weakness` 9 成優先規則：約 90% 個案嘅 C/O 都只寫 `LL weakness`。只要病人有任何下肢無力、腳無力、腳軟、行路無力、體弱／deconditioning 等情況（即 `LL weakness` 適用時），C/O **只可寫 `LL weakness` 兩個字**，切勿加寫任何其他症狀、修飾字或補充句（不可寫 `and ...`、`with ...`、`; ...`、平衡差、痛楚或擔憂）！只有喺完全無下肢無力而明顯屬單一其他主訴（如 `LBP`、`Rt knee pain`、`Lt shoulder pain`）時，先寫該單一 2–4 字主訴。絕對不可把 VAS/NPRS 痛楚分數（如 `6/10`）寫進 C/O（分數只屬於 `Pain` 欄位），亦不可把心理或家居擔憂放進 C/O！C/O 的 suggestedOptions 保持簡短，不要亂加冗長選項。",
         "Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）絕對不可單寫含糊字眼如 difficult、poor、hard、fair、weak、slow 或 need help！必須寫明 independent（或 modified independent with [aid] / independent with frame），或寫清楚幾多人幫手及點幫手法（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist）。如果中文紀錄只籠統提到「轉移有困難／起身困難／過床要幫手／需協助」而無講明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），並在 suggestedOptions 提供對應協助等級選項！此外，只要欄位清單包含子分項（Turning、Bridging 及 Lying<> Sitting、Bed<> Chair、Sitting<>Standing），當紀錄寫 `Bed mobility independent`、`Transfer independent` 或其他整體程度（如 `1 mild A`、`1 mod A`）時，切勿直接填入 `Bed mobility` 或 `Transfer` 母欄，必須將母欄留空字串 `\"\"`，改為拆入對應的子分項！",
-        "如果某欄位在原文未提及，content 留空字串，並在 suggestedOptions 提供 3 至 4 個貼合該欄位及病人診斷的英文臨床短句選項（例如 ROM: [\"full\", \"functional\", \"fairly maintained\"]，Walking: [\"independent with stick\", \"SBA with quad\", \"independent without aid\"]），方便治療師一鍵點選。若原文有半確定細節需要治療師確認，可用 [待確認: 項目] 標示並在 suggestedOptions 提供對應英文選項。",
+        "如果某欄位在原文未提及，content 留空字串，並在 suggestedOptions 提供 3 至 4 個貼合該欄位及病人診斷的英文臨床短句選項（例如 ROM: [\"full\", \"functional\", \"fairly maintained\"]，Indoor: [\"independent with stick\", \"SBA with quad\", \"independent without aid\"]），方便治療師一鍵點選。若原文有半確定細節需要治療師確認，可用 [待確認: 項目] 標示並在 suggestedOptions 提供對應英文選項。",
         "Power 只可寫 MMT 分數，格式像 UL: 4+ ; LL: 4+。只寫來源講明的分數和部位，不可把無力、weakness 寫進 Power，也不可自行估分。來源沒有 0 至 5 的分數時，Power 留空，無力的描述放到 C/O。",
         "Mx 欄位：若會診說明有提及 HBT 堂數（例如 4 sessions、6 sessions、8 sessions、hbt 4 sessions）或拒絕 HBT（例如 refused hbt、hbt refused、唔要 HBT），必須按治療師慣用句式寫入 Mx（例如 For HBT 6 sessions 或 HBT refused），多於一項時以 `; ` 分隔（例如 Strengthening ex taught; Fall prevention education; For HBT 6 sessions）。若原文未提及 HBT 堂數或拒絕與否，切勿自行猜測堂數，留待治療師點選 MC。",
         CLINICAL_COMMON_SENSE_PROMPT_RULES,
@@ -119,19 +119,22 @@ export async function draftProgress(input: {
   const mappedFields: DraftField[] = input.labels.map((label) => {
     const field = byLabel.get(label) ?? byNorm.get(label.trim().toLowerCase());
     const normalizedContent = normalizeField(label, cleanDraftText(restoreTokens(field?.content ?? "", summary.tokens)));
-    const rawSuggested = Array.isArray(field?.suggestedOptions)
-      ? field.suggestedOptions
-          .map((opt) => cleanDraftText(restoreTokens(String(opt ?? ""), summary.tokens)))
-          .map((opt) => (isChiefComplaintLabel(label) ? sanitizeChiefComplaintValue(opt).primaryComplaint : opt))
-          .filter(
-            (opt) =>
-              Boolean(opt) &&
-              (!isChiefComplaintLabel(label) || opt.split(/\s+/).length <= 4) &&
-              (!/^power\b/i.test(label.trim()) || hasMmtGrade(opt)) &&
-              (!isTransferOrBedMobilityLabel(label) || !isVagueTransferSuggestedOption(label, opt)),
-          )
-      : [];
-    const mergedOptions = getPresetForField(label, rawSuggested).options;
+    const isWalkingTopicOnly =
+      label.trim().toLowerCase() === "walking" && (expectedNorms.has("indoor") || expectedNorms.has("outdoor"));
+    const rawSuggested =
+      !isWalkingTopicOnly && Array.isArray(field?.suggestedOptions)
+        ? field.suggestedOptions
+            .map((opt) => cleanDraftText(restoreTokens(String(opt ?? ""), summary.tokens)))
+            .map((opt) => (isChiefComplaintLabel(label) ? sanitizeChiefComplaintValue(opt).primaryComplaint : opt))
+            .filter(
+              (opt) =>
+                Boolean(opt) &&
+                (!isChiefComplaintLabel(label) || opt.split(/\s+/).length <= 4) &&
+                (!/^power\b/i.test(label.trim()) || hasMmtGrade(opt)) &&
+                (!isTransferOrBedMobilityLabel(label) || !isVagueTransferSuggestedOption(label, opt)),
+            )
+        : [];
+    const mergedOptions = isWalkingTopicOnly ? [] : getPresetForField(label, rawSuggested).options;
     return {
       label,
       content: normalizedContent,
