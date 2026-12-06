@@ -17,6 +17,7 @@ export type BatchValidationIssue = {
   caseTitle: string;
   unresolvedPlaceholders: string[];
   emptyCase: boolean;
+  missingEms?: boolean;
 };
 
 export type BatchZipBundleResult = {
@@ -316,12 +317,15 @@ export function validateBatchCasesBeforeExport(cases: ReadonlyArray<CaseSession>
     });
     const placeholders = detectPendingPlaceholders([...activeFields]).map((item) => `${item.label}: ${item.token}`);
     const hasAnyContent = activeFields.some((f) => Boolean(f.content.trim()));
-    if (placeholders.length > 0 || !hasAnyContent) {
+    const emsField = activeFields.find((f) => f.label.trim().toLowerCase() === "ems");
+    const missingEms = Boolean(hasAnyContent && emsField && !emsField.content.trim());
+    if (placeholders.length > 0 || !hasAnyContent || missingEms) {
       issues.push({
         caseId: session.id,
         caseTitle: caseDisplayTitle(session, idx),
         unresolvedPlaceholders: placeholders,
         emptyCase: !hasAnyContent,
+        ...(missingEms ? { missingEms: true } : {}),
       });
     }
   });

@@ -13,6 +13,8 @@ import {
   loadBrowserSettings,
   saveBrowserSettings,
 } from "@/lib/browser/settings";
+import { validateBatchCasesBeforeExport } from "@/lib/batch/bundle";
+import { createManualCaseSession } from "@/lib/batch/state";
 import { baseDocx, buildProgressDocxCore } from "@/lib/docx/progress-core";
 import { visibleText } from "@/lib/docx/ooxml";
 import { preflightDocx } from "@/lib/docx/preflight";
@@ -397,5 +399,23 @@ describe("assets pack zip parser and browser-safe docx export", () => {
       expect(exported.files).toHaveLength(2);
       expect(exported.files[1].filename).toBe("99008877 陳小明 Exercsie 06.12.2026.docx");
     }
+  });
+
+  it("warns in batch validation when EMS is blank on a filled case, and clears warning once EMS is filled", () => {
+    const session = createManualCaseSession({
+      id: "manual:ems-check",
+      dottedDate: "06.12.2026",
+      labels: ["C/O", "EMS", "Mx"],
+      titleRaw: "ELCHK A 99008877 陳小明",
+    });
+    session.fields = session.fields.map((f) => (f.label === "C/O" ? { ...f, content: "LL weakness" } : f));
+
+    const issuesBefore = validateBatchCasesBeforeExport([session]);
+    expect(issuesBefore).toHaveLength(1);
+    expect(issuesBefore[0]?.missingEms).toBe(true);
+
+    session.fields = session.fields.map((f) => (f.label === "EMS" ? { ...f, content: "15/20" } : f));
+    const issuesAfter = validateBatchCasesBeforeExport([session]);
+    expect(issuesAfter).toHaveLength(0);
   });
 });

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Upload } from "lucide-react";
+import { AlertTriangle, Archive, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Upload } from "lucide-react";
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
@@ -206,6 +206,7 @@ export function Workspace() {
   const [blocks, setBlocks] = useState<Array<{ file: string; rule: string; excerpt: string }>>([]);
   const [exportError, setExportError] = useState("");
   const [busy, setBusy] = useState("");
+  const [emsWarningPending, setEmsWarningPending] = useState<{ progressOnly: boolean; acknowledge: boolean } | null>(null);
 
   // Multi-Case Batch State
   const [activeCaseId, setActiveCaseId] = useState<string>(() => "manual:initial");
@@ -1259,6 +1260,28 @@ export function Workspace() {
     if (!ok) return;
     setSettingsOpen(false);
     await refreshStatus();
+  }
+
+  const emsMissing = useMemo(() => {
+    const emsField = fields.find((f) => f.label.trim().toLowerCase() === "ems");
+    if (!emsField || emsField.content.trim()) return false;
+    return fields.some((f) => f.label.trim().toLowerCase() !== "ems" && Boolean(f.content.trim()));
+  }, [fields]);
+
+  function scrollToEmsScorer() {
+    setActiveLabel("EMS");
+    const el = document.getElementById("ems-scorer-section");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  function requestDownload(progressOnly: boolean, acknowledge = conflictAck) {
+    if (emsMissing) {
+      setEmsWarningPending({ progressOnly, acknowledge });
+      return;
+    }
+    void download(progressOnly, acknowledge);
   }
 
   async function download(progressOnly: boolean, acknowledge = conflictAck) {
@@ -2645,7 +2668,7 @@ export function Workspace() {
                           placeholder={showChips ? "點選上方 MC 選項，或直接打字輸入…" : "直接打字輸入…"}
                           value={field.content}
                           onFocus={() => setActiveLabel(field.label)}
-                          onBlur={() => setFields((current) => applyClinicalCommonSense(current))}
+                          onBlur={() => setFields((current) => applyClinicalCommonSense(current, { preserveDirectParents: true }))}
                           onChange={(event) => {
                             const val = event.target.value;
                             if (isMxField && isHbtRefused(val)) {
@@ -2685,7 +2708,7 @@ export function Workspace() {
                         </div>
                       ) : null}
                       {showEms ? (
-                        <div className="mt-2">
+                        <div id="ems-scorer-section" className="mt-2">
                           <EmsScorer
                             value={fields.find((f) => f.label.trim().toLowerCase() === "ems")?.content ?? ""}
                             fields={fields}
@@ -3284,14 +3307,31 @@ export function Workspace() {
           </div>
         ) : null}
         {exportError ? <p className="mb-1 text-sm text-destructive">{exportError}</p> : null}
+        {emsMissing ? (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+              尚未填寫 EMS 分數（大部分個案均需填寫；若本案確實不適用仍可略過下載）
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 border-amber-400 bg-white px-2 text-xs text-amber-950 hover:bg-amber-100"
+              onClick={scrollToEmsScorer}
+            >
+              跳去填 EMS
+            </Button>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             disabled={busy !== "" || (exercisePlan?.items.length ?? 0) === 0 || (conflicts.length > 0 && !conflictAck)}
-            onClick={() => void download(false)}
+            onClick={() => requestDownload(false)}
           >
             一鍵下載此個案兩份 Word（Progress + Exercsie）
           </Button>
-          <Button variant="outline" disabled={busy !== ""} onClick={() => void download(true)}>
+          <Button variant="outline" disabled={busy !== ""} onClick={() => requestDownload(true)}>
             僅下載此個案 Progress
           </Button>
           {selectedCaseSessions.length > 0 ? (
@@ -3324,7 +3364,14 @@ export function Workspace() {
                   <p className="mt-0.5 text-amber-900">
                     {issue.emptyCase
                       ? "尚未生成或填寫任何 Progress 欄位"
-                      : `待確認：${issue.unresolvedPlaceholders.join("、")}`}
+                      : [
+                          issue.missingEms ? "尚未填寫 EMS 分數（大部分個案均需填寫）" : "",
+                          issue.unresolvedPlaceholders.length > 0
+                            ? `待確認：${issue.unresolvedPlaceholders.join("、")}`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join("；")}
                   </p>
                 </div>
                 <Button
@@ -3351,6 +3398,34 @@ export function Workspace() {
               className="bg-emerald-600 text-white hover:bg-emerald-700"
             >
               照常打包下載 (.zip)
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(emsWarningPending)} onOpenChange={(open) => { if (!open) setEmsWarningPending(null); }}>
+        <DialogContent title="尚未填寫 EMS 分數">
+          <p className="text-sm text-foreground">
+            大部分物理治療個案均需要填寫 <strong>EMS（/20）</strong>。目前此個案的 EMS 欄位仍為空白，建議先補填；若此個案確實不適用 EMS，可按「略過 EMS，照常下載」。
+          </p>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => {
+                const target = emsWarningPending;
+                setEmsWarningPending(null);
+                if (target) void download(target.progressOnly, target.acknowledge);
+              }}
+            >
+              略過 EMS，照常下載
+            </Button>
+            <Button
+              onClick={() => {
+                setEmsWarningPending(null);
+                scrollToEmsScorer();
+              }}
+            >
+              返回填寫 EMS
             </Button>
           </div>
         </DialogContent>

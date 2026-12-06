@@ -287,7 +287,11 @@ export function inferMfacFromMobility(fields: ReadonlyArray<InferableField>): st
  * Applies Hong Kong physiotherapy clinical common-sense inferences to empty functional fields
  * (MFAC, Transfer, Bed mobility) without overwriting any clinician-entered or explicit findings.
  */
-export function applyClinicalCommonSense<T extends InferableField>(fields: T[]): T[] {
+export function applyClinicalCommonSense<T extends InferableField>(
+  fields: T[],
+  options?: { preserveDirectParents?: boolean },
+): T[] {
+  const preserveDirectParents = Boolean(options?.preserveDirectParents);
   let displacedPainFromCo = "";
   let coEvidenceSnippet = "";
   const next = fields.map((f) => {
@@ -426,7 +430,7 @@ export function applyClinicalCommonSense<T extends InferableField>(fields: T[]):
   const isConcreteDirectTransfer = Boolean(directTransferVal) && !PENDING_PLACEHOLDER_RE.test(directTransferVal);
   const transferWasIndependent = isIndependentMobilityValue(directTransferVal);
 
-  if (isConcreteDirectTransfer && transferSubFields.length > 0) {
+  if (!preserveDirectParents && isConcreteDirectTransfer && transferSubFields.length > 0) {
     const parentEvidence = transferField?.evidenceSnippet || "";
     for (const sub of transferSubFields) {
       if (!sub.content.trim()) {
@@ -496,7 +500,7 @@ export function applyClinicalCommonSense<T extends InferableField>(fields: T[]):
   const directBedVal = (bedMobilityField?.content ?? "").trim();
   const isConcreteDirectBed = Boolean(directBedVal) && !PENDING_PLACEHOLDER_RE.test(directBedVal);
 
-  if (isConcreteDirectBed && bedSubFields.length > 0) {
+  if (!preserveDirectParents && isConcreteDirectBed && bedSubFields.length > 0) {
     const parentEvidence = bedMobilityField?.evidenceSnippet || "";
     for (const sub of bedSubFields) {
       if (!sub.content.trim()) {

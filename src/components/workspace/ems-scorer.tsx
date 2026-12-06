@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { AlertTriangle, Check } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -138,14 +138,28 @@ export function EmsScorer({
     onChange("");
   }
 
+  const isEmsBlank = !value.trim();
+  const hasOtherClinicalContent = !allFieldsBlank;
+
   return (
-    <div className="rounded-md border-2 border-emerald-400 bg-emerald-50/60 p-2.5 text-xs shadow-2xs">
+    <div
+      className={
+        isEmsBlank && hasOtherClinicalContent
+          ? "rounded-md border-2 border-amber-400 bg-amber-50/70 p-2.5 text-xs shadow-2xs"
+          : "rounded-md border-2 border-emerald-400 bg-emerald-50/60 p-2.5 text-xs shadow-2xs"
+      }
+    >
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="text-sm text-emerald-950">EMS 老年活動能力量表（7 項 MCQ 自動合算 / 20分）</strong>
+        <strong className={isEmsBlank && hasOtherClinicalContent ? "text-sm text-amber-950" : "text-sm text-emerald-950"}>
+          EMS 老年活動能力量表（7 項 MCQ 自動合算 / 20分）
+        </strong>
         {value.trim() ? (
           <Badge className="bg-emerald-700 font-semibold text-white">EMS: {value.trim()}</Badge>
         ) : (
-          <Badge className="border-amber-400 bg-amber-100 text-amber-950">待打分（留空則匯出不印 EMS）</Badge>
+          <Badge className="inline-flex items-center gap-1 border-amber-500 bg-amber-200/90 font-semibold text-amber-950">
+            <AlertTriangle className="h-3 w-3" />
+            尚未填寫 EMS（大部分個案均需填寫）
+          </Badge>
         )}
         {calc.answeredCount > 0 ? (
           <span className="text-[11px] font-medium text-emerald-900">

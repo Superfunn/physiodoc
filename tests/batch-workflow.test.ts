@@ -593,6 +593,7 @@ describe("Batch .zip product bundler & validation", () => {
     };
     caseRefused.fields = caseRefused.fields.map((f) => {
       if (f.label === "Indoor") return { ...f, content: "independent without aid" };
+      if (f.label === "EMS") return { ...f, content: "18/20" };
       if (f.label === "Mx") return { ...f, content: "Fall prevention education; HBT refused" };
       return f;
     });
