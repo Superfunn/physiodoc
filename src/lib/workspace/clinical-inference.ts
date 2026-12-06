@@ -179,7 +179,7 @@ export function isParentFieldCoveredBySubitems(
   }
   if (norm === "transfer") {
     const subs = [findVal("lying<> sitting"), findVal("bed<> chair"), findVal("sitting<>standing")];
-    return subs.some(isCleanlyFilled);
+    return subs.every(isCleanlyFilled) || subs.some(isCleanlyFilled);
   }
   if (norm === "walking") {
     const subs = [findVal("indoor"), findVal("outdoor")];
@@ -195,8 +195,9 @@ export function isParentFieldCoveredBySubitems(
 }
 
 /**
- * Returns true when a child sub-item (`Turning` or `Bridging`) is superseded because its parent
- * field `Bed mobility` already has direct clinician/AI input (so sub-items are omitted from UI & output).
+ * Returns true when a child sub-item (`Turning`/`Bridging`, or `Lying<> Sitting`/`Bed<> Chair`/`Sitting<>Standing`)
+ * is superseded because its parent field (`Bed mobility` or `Transfer`) already has direct clinician input
+ * (the ~10% manual override case where clinician fills the parent field instead of sub-items).
  */
 export function isSubitemCoveredByParent(
   label: string,
@@ -209,6 +210,12 @@ export function isSubitemCoveredByParent(
     ).trim();
     return Boolean(bedVal);
   }
+  if (/^(?:lying\s*<>\s*sitting|bed\s*<>\s*chair|sitting\s*<>\s*standing)$/.test(norm)) {
+    const transferVal = (
+      fields.find((f) => f.label.trim().replace(/\s+/g, " ").toLowerCase() === "transfer")?.content ?? ""
+    ).trim();
+    return Boolean(transferVal);
+  }
   return false;
 }
 
@@ -217,8 +224,8 @@ export const CLINICAL_COMMON_SENSE_PROMPT_RULES = [
   "0) C/O（Chief Complaint 主訴）單一精簡鐵律：C/O 必須只寫 **1 個**最主要主訴（2–4 個英文字以內，最常見為 `LL weakness`，或單一主要問題如 `LBP`、`Rt knee pain`、`poor balance`）。嚴禁在 C/O 用分號 `;` 列出多項清單！嚴禁在 C/O 寫 VAS/NPRS 痛楚分數（如 `6/10` 必須只寫在 `Pain` 欄位）！嚴禁將心理或家居擔憂敘述（如 `worried about fall at home`）寫入 C/O！",
   "1) MFAC 自動推算：若病人能於室內平地獨立步行（不論徒手或使用 stick / quad / quadripod / walking frame / rollator，且無需他人扶持或監督 SBA），而戶外並非獨立步行（例如 Outdoor: WC 或未能在戶外獨立行），MFAC 必須填 VI；若連戶外亦能獨立步行（無需監督或輪椅），MFAC 填 VII；若平地步行需監督／SBA／口頭提示而無需身體接觸扶持，MFAC 填 V；若步行需輕扶／CGA／1 mild A／min A，MFAC 填 IV；若步行需中至高度體重支撐協助（mod A / max A），MFAC 填 III；若不能步行但能獨立坐穩，MFAC 填 Sitter（或 II）；若連坐穩亦不能，MFAC 填 Lyer（或 I）。",
   "2) Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）臨床寫法鐵律：嚴禁單獨填寫含糊形容詞（如 difficult、with difficulty、poor、hard、fair、weak、slow、need help）！必須按物理治療標準寫明 independent（或 independent with frame）或「幾多人幫手＋協助程度／方法」（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist / lifter）。若原文只籠統寫「轉移困難／起身困難／過床需幫手／需協助」而未說明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），讓治療師直接點選 MC！",
-  "3) Transfer 自動推算：若病人識自己完成 Sit to stand（例如 Sitting<>Standing 為 independent 或 sit to stand as usual）或已能獨立步行，且原文並無提及轉移困難或需協助，Transfer 應填 independent。",
-  "4) Bed mobility 與細項 Turning、Bridging 二擇一輸出規則：嚴禁同時填寫 `Bed mobility` 與 `Turning`、`Bridging` 三個欄位！若原文直接整體評估 `Bed mobility`（例如已填 `Bed mobility: independent` 或 `1 mild A`），則只填 `Bed mobility`，`Turning` 與 `Bridging` 必須留空字串 `\"\"`；若未直接填寫 `Bed mobility`（`Bed mobility` 留空字串 `\"\"`），則填寫細項 `Turning` 與 `Bridging`（例如當病人能步行或能獨立完成轉移／Sit to stand 且無提及轉身／拱橋需協助時，`Bed mobility` 留空 `\"\"`，而 `Turning` 與 `Bridging` 均填 `independent`，匯出時會自動輸出 `Bed mobility:` 標題及其下兩個細項）。（僅在欄位清單沒有 `Turning`／`Bridging` 細項時，才將推算的 `independent` 直接填入 `Bed mobility`。）",
+  "3) Transfer 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Transfer:` 標題及其 3 個子分項（`Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`）！當原文簡寫 `Transfer independent`、`Transfer 1 mild A`、`Transfer 1 mod A` 等任何整體協助程度，或由獨立步行／自行 Sit to stand 推算轉移能力時，**切勿直接填入 `Transfer` 母欄**！必須將 `Transfer` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing` 三個子分項（若某個子分項另有不同記載，如 `Transfer independent, STS SBA`，則 `Lying<> Sitting: independent`、`Bed<> Chair: independent`、`Sitting<>Standing: SBA`）。",
+  "4) Bed mobility 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Bed mobility:` 標題及其 2 個子分項（`Turning`、`Bridging`）！當原文簡寫 `Bed mobility independent`、`Bed mobility 1 mod A` 等任何整體協助程度，或由能步行／獨立轉移推算床上活動能力時，**切勿直接填入 `Bed mobility` 母欄**！必須將 `Bed mobility` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Turning` 與 `Bridging` 兩個子分項（若某子分項另有不同記載則各自填寫）。",
 ].join("\n");
 
 /**
@@ -406,18 +413,46 @@ export function applyClinicalCommonSense<T extends InferableField>(fields: T[]):
         PENDING_PLACEHOLDER_RE.test(v!),
     );
 
-  // 2. Infer Transfer: independent when patient does Sit<>Stand / Bed<>Chair independently/as usual OR walks independently
-  const hasFilledTransferSubitem = Boolean(
-    bedChairField?.content?.trim() || lyingSittingField?.content?.trim(),
+  // 2. Transfer -> Lying<> Sitting, Bed<> Chair, Sitting<>Standing sub-item unpacking & inference:
+  //    In ~90% of clinical notes, Transfer stays blank ("") as a header and its 3 sub-items carry the values.
+  //    - If Transfer received a concrete grade (e.g. "independent", "1 mild A", "1 mod A") AND sub-item fields exist,
+  //      unpack it into any empty sub-items (preserving any sub-item with its own specific grade like STS: SBA) and clear Transfer = "".
+  //    - If Transfer is blank and patient walks / transfers independently with no assist mentioned, populate empty sub-items
+  //      with "independent" (falling back to Transfer = "independent" only when sub-item fields are absent from the field list).
+  const transferSubFields = [lyingSittingField, bedChairField, stsField].filter(
+    (field): field is T => Boolean(field),
   );
-  if (
-    transferField &&
-    !transferField.content.trim() &&
+  const directTransferVal = (transferField?.content ?? "").trim();
+  const isConcreteDirectTransfer = Boolean(directTransferVal) && !PENDING_PLACEHOLDER_RE.test(directTransferVal);
+  const transferWasIndependent = isIndependentMobilityValue(directTransferVal);
+
+  if (isConcreteDirectTransfer && transferSubFields.length > 0) {
+    const parentEvidence = transferField?.evidenceSnippet || "";
+    for (const sub of transferSubFields) {
+      if (!sub.content.trim()) {
+        sub.content = directTransferVal;
+        sub.evidenceSnippet = sub.evidenceSnippet || parentEvidence || `由 Transfer (${directTransferVal}) 拆入子分項`;
+      }
+    }
+    if (transferField) {
+      transferField.content = "";
+    }
+  } else if (
+    !directTransferVal &&
     !anyTransferAssistOrPending &&
-    (isIndependentSts || isIndependentBedChair || (isIndependentWalker && !stsVal))
+    (isIndependentSts || isIndependentBedChair || isIndependentWalker)
   ) {
-    // Only skip if Bed<>Chair / Lying<>Sitting already spell out full subitems
-    if (!hasFilledTransferSubitem) {
+    if (transferSubFields.length > 0) {
+      const reason = isIndependentSts
+        ? "按能自行 Sit<>Stand 推算 Transfer 子項 independent"
+        : "按能獨立步行推算 Transfer 子項 independent";
+      for (const sub of transferSubFields) {
+        if (!sub.content.trim()) {
+          sub.content = "independent";
+          sub.evidenceSnippet = sub.evidenceSnippet || reason;
+        }
+      }
+    } else if (transferField) {
       transferField.content = "independent";
       transferField.evidenceSnippet =
         transferField.evidenceSnippet ||
@@ -427,13 +462,12 @@ export function applyClinicalCommonSense<T extends InferableField>(fields: T[]):
     }
   }
 
-  // 3. Bed mobility <-> Turning & Bridging mutual-exclusivity & clinical hierarchy:
-  //    - If Bed mobility HAS direct input (e.g. "independent" or "1 mild A"), keep Bed mobility as-is
-  //      and clear Turning & Bridging = "" so all 3 are NEVER filled/output at the same time.
-  //    - If Bed mobility has NO input (""), keep Bed mobility = "" so export outputs the "Bed mobility:" title
-  //      plus its two sub-items ("Turning: ..." and "Bridging: ..."). When patient walks or transfers
-  //      independently with no bed assist mentioned, infer Turning & Bridging = "independent" (or Bed mobility
-  //      = "independent" only when Turning/Bridging sub-item fields do not exist in the field list).
+  // 3. Bed mobility -> Turning & Bridging sub-item unpacking & inference:
+  //    In ~90% of clinical notes, Bed mobility stays blank ("") as a header and Turning & Bridging carry the values.
+  //    - If Bed mobility received a concrete grade (e.g. "independent", "1 mod A") AND Turning/Bridging fields exist,
+  //      unpack it into any empty sub-items (preserving any sub-item with its own specific grade) and clear Bed mobility = "".
+  //    - If Bed mobility is blank and patient walks / transfers independently with no bed assist mentioned, populate empty
+  //      Turning & Bridging with "independent" (falling back to Bed mobility = "independent" only when sub-items are absent).
   const anyBedAssistOrPending = [
     bedMobilityField?.content,
     turningField?.content,
@@ -448,45 +482,44 @@ export function applyClinicalCommonSense<T extends InferableField>(fields: T[]):
     );
 
   const isTransferIndependent =
+    transferWasIndependent ||
     isIndependentSts ||
     isIndependentBedChair ||
-    isIndependentMobilityValue(transferField?.content);
+    isIndependentMobilityValue(transferField?.content) ||
+    (transferSubFields.length > 0 &&
+      transferSubFields.some((sub) => isIndependentMobilityValue(sub.content)) &&
+      !anyTransferAssistOrPending);
 
-  const hasBedSubitemFields = Boolean(turningField || bridgingField);
+  const bedSubFields = [turningField, bridgingField].filter(
+    (field): field is T => Boolean(field),
+  );
   const directBedVal = (bedMobilityField?.content ?? "").trim();
+  const isConcreteDirectBed = Boolean(directBedVal) && !PENDING_PLACEHOLDER_RE.test(directBedVal);
 
-  if (directBedVal) {
-    // Direct Bed mobility input supersedes Turning & Bridging: never keep all 3 at once
-    if (turningField && turningField.content.trim()) {
-      turningField.content = "";
-    }
-    if (bridgingField && bridgingField.content.trim()) {
-      bridgingField.content = "";
-    }
-  } else {
-    // Bed mobility is empty: infer independence into Turning & Bridging (or Bed mobility if sub-item fields absent)
-    const hasAnyFilledBedSubitem = Boolean(
-      turningField?.content?.trim() || bridgingField?.content?.trim(),
-    );
-    if (!anyBedAssistOrPending && (isAmbulatory || isTransferIndependent)) {
-      if (hasBedSubitemFields) {
-        if (!hasAnyFilledBedSubitem) {
-          if (turningField) {
-            turningField.content = "independent";
-            turningField.evidenceSnippet =
-              turningField.evidenceSnippet || "按能步行／獨立轉移推算 Turning independent";
-          }
-          if (bridgingField) {
-            bridgingField.content = "independent";
-            bridgingField.evidenceSnippet =
-              bridgingField.evidenceSnippet || "按能步行／獨立轉移推算 Bridging independent";
-          }
-        }
-      } else if (bedMobilityField) {
-        bedMobilityField.content = "independent";
-        bedMobilityField.evidenceSnippet =
-          bedMobilityField.evidenceSnippet || "按能步行／獨立轉移推算 Bed mobility independent";
+  if (isConcreteDirectBed && bedSubFields.length > 0) {
+    const parentEvidence = bedMobilityField?.evidenceSnippet || "";
+    for (const sub of bedSubFields) {
+      if (!sub.content.trim()) {
+        sub.content = directBedVal;
+        sub.evidenceSnippet = sub.evidenceSnippet || parentEvidence || `由 Bed mobility (${directBedVal}) 拆入子分項`;
       }
+    }
+    if (bedMobilityField) {
+      bedMobilityField.content = "";
+    }
+  } else if (!directBedVal && !anyBedAssistOrPending && (isAmbulatory || isTransferIndependent)) {
+    if (bedSubFields.length > 0) {
+      for (const sub of bedSubFields) {
+        if (!sub.content.trim()) {
+          sub.content = "independent";
+          sub.evidenceSnippet =
+            sub.evidenceSnippet || `按能步行／獨立轉移推算 ${sub.label} independent`;
+        }
+      }
+    } else if (bedMobilityField) {
+      bedMobilityField.content = "independent";
+      bedMobilityField.evidenceSnippet =
+        bedMobilityField.evidenceSnippet || "按能步行／獨立轉移推算 Bed mobility independent";
     }
   }
 

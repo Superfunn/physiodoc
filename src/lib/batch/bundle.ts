@@ -84,6 +84,12 @@ export function formatCaseProgressText(
     .replaceAll("待治療師填寫", "")
     .trim();
 
+  const directTransferVal = (
+    ordered.find((f) => f.label.trim().toLowerCase() === "transfer")?.content ?? ""
+  )
+    .replaceAll("待治療師填寫", "")
+    .trim();
+
   for (const field of ordered) {
     const val = field.content.replaceAll("待治療師填寫", "").trim();
     const norm = field.label.trim().toLowerCase();
@@ -113,8 +119,9 @@ export function formatCaseProgressText(
     }
 
     if (/^(?:lying\s*<>\s*sitting|bed\s*<>\s*chair|sitting\s*<>\s*standing)$/.test(norm)) {
+      if (directTransferVal) continue;
       if (!val) continue;
-      if (!emittedTransferHeader && !ordered.some((f) => f.label.trim().toLowerCase() === "transfer" && f.content.trim())) {
+      if (!emittedTransferHeader) {
         bodyLines.push("Transfer:");
         emittedTransferHeader = true;
       }
@@ -296,9 +303,17 @@ export function validateBatchCasesBeforeExport(cases: ReadonlyArray<CaseSession>
     const directBedFilled = Boolean(
       session.fields.find((f) => f.label.trim().toLowerCase() === "bed mobility")?.content.trim(),
     );
-    const activeFields = directBedFilled
-      ? session.fields.filter((f) => !/^(?:turning|bridging)$/i.test(f.label.trim()))
-      : session.fields;
+    const directTransferFilled = Boolean(
+      session.fields.find((f) => f.label.trim().toLowerCase() === "transfer")?.content.trim(),
+    );
+    const activeFields = session.fields.filter((f) => {
+      const norm = f.label.trim().toLowerCase();
+      if (directBedFilled && /^(?:turning|bridging)$/i.test(norm)) return false;
+      if (directTransferFilled && /^(?:lying\s*<>\s*sitting|bed\s*<>\s*chair|sitting\s*<>\s*standing)$/i.test(norm)) {
+        return false;
+      }
+      return true;
+    });
     const placeholders = detectPendingPlaceholders([...activeFields]).map((item) => `${item.label}: ${item.token}`);
     const hasAnyContent = activeFields.some((f) => Boolean(f.content.trim()));
     if (placeholders.length > 0 || !hasAnyContent) {

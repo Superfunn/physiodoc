@@ -18,13 +18,17 @@ import { emptyFacts } from "@/lib/workspace/facts";
 import { calculateEmsTotal, interpretEmsScore, suggestEmsFromFields } from "@/lib/workspace/ems";
 
 describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", () => {
-  it("infers MFAC VI, Transfer independent, and Bed mobility independent for Charles's indoor quad walker case", () => {
+  it("infers MFAC VI and populates Transfer & Bed mobility sub-items (keeping parent headers blank) for Charles's indoor quad walker case", () => {
     const fields = [
       { label: "C/O", content: "left foot swelling and pain" },
       { label: "ROM", content: "" },
       { label: "Power", content: "" },
       { label: "Bed mobility", content: "" },
+      { label: "Turning", content: "" },
+      { label: "Bridging", content: "" },
       { label: "Transfer", content: "" },
+      { label: "Lying<> Sitting", content: "" },
+      { label: "Bed<> Chair", content: "" },
       { label: "Sitting<>Standing", content: "sit to stand as usual" },
       { label: "Sitting balance", content: "" },
       { label: "Standing balance", content: "poor" },
@@ -41,8 +45,13 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     const map = new Map(resolved.map((f) => [f.label, f.content]));
 
     expect(map.get("MFAC")).toBe("VI");
-    expect(map.get("Transfer")).toBe("independent");
-    expect(map.get("Bed mobility")).toBe("independent");
+    expect(map.get("Bed mobility")).toBe("");
+    expect(map.get("Turning")).toBe("independent");
+    expect(map.get("Bridging")).toBe("independent");
+    expect(map.get("Transfer")).toBe("");
+    expect(map.get("Lying<> Sitting")).toBe("independent");
+    expect(map.get("Bed<> Chair")).toBe("independent");
+    expect(map.get("Sitting<>Standing")).toBe("sit to stand as usual");
   });
 
   it("distinguishes MFAC VII, V, IV, III, Sitter, and Lyer accurately and never overwrites explicit clinician entries", () => {
@@ -233,68 +242,134 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     expect(balanceCheck[1]?.content).toBe("fair");
   });
 
-  it("enforces mutual exclusion between Bed mobility and Turning/Bridging: empty Bed mobility outputs title + 2 sub-items; filled Bed mobility omits Turning & Bridging", () => {
-    // 1. When Bed mobility HAS direct input -> keeps Bed mobility, clears Turning & Bridging, and omits sub-items from .docx/.txt
-    const withDirectBed = applyClinicalCommonSense([
+  it("unpacks Bed mobility and Transfer shorthand into sub-items by default (~90% rule) while still allowing manual parent-field override (~10% rule) on export", () => {
+    // 1. Default ~90% case: AI/draft puts "independent" into Bed mobility & Transfer -> unpack into sub-items & keep parents blank
+    const unpackedIndependent = applyClinicalCommonSense([
+      { label: "Bed mobility", content: "independent" },
+      { label: "Turning", content: "" },
+      { label: "Bridging", content: "" },
+      { label: "Transfer", content: "independent" },
+      { label: "Lying<> Sitting", content: "" },
+      { label: "Bed<> Chair", content: "" },
+      { label: "Sitting<>Standing", content: "" },
+    ]);
+    expect(unpackedIndependent.map((f) => [f.label, f.content])).toEqual([
+      ["Bed mobility", ""],
+      ["Turning", "independent"],
+      ["Bridging", "independent"],
+      ["Transfer", ""],
+      ["Lying<> Sitting", "independent"],
+      ["Bed<> Chair", "independent"],
+      ["Sitting<>Standing", "independent"],
+    ]);
+    expect(isParentFieldCoveredBySubitems("Bed mobility", unpackedIndependent)).toBe(true);
+    expect(isParentFieldCoveredBySubitems("Transfer", unpackedIndependent)).toBe(true);
+    expect(countPendingFields(unpackedIndependent.map((f) => ({ ...f, evidenceSnippet: "" })))).toBe(0);
+
+    const unpackedDocx = buildProgressDocx({
+      date: "30.11.2026",
+      fields: unpackedIndependent,
+    });
+    const unpackedDocxText = visibleText(new PizZip(unpackedDocx).file("word/document.xml")?.asText() ?? "");
+    expect(unpackedDocxText).toContain("Bed mobility:");
+    expect(unpackedDocxText).toContain("Turning: independent");
+    expect(unpackedDocxText).toContain("Bridging: independent");
+    expect(unpackedDocxText).toContain("Transfer:");
+    expect(unpackedDocxText).toContain("Lying<> Sitting: independent");
+    expect(unpackedDocxText).toContain("Bed<> Chair: independent");
+    expect(unpackedDocxText).toContain("Sitting<>Standing: independent");
+    expect(unpackedDocxText).not.toContain("Bed mobility: independent");
+    expect(unpackedDocxText).not.toContain("Transfer: independent");
+
+    // 2. Non-independent shorthand & partial override: preserves specific sub-item (e.g. STS: SBA) and unpacks parent grade to remaining sub-items
+    const unpackedMixed = applyClinicalCommonSense([
+      { label: "Bed mobility", content: "1 mod A" },
+      { label: "Turning", content: "1 mild A" },
+      { label: "Bridging", content: "" },
+      { label: "Transfer", content: "1 mild A" },
+      { label: "Lying<> Sitting", content: "" },
+      { label: "Bed<> Chair", content: "" },
+      { label: "Sitting<>Standing", content: "SBA" },
+    ]);
+    expect(unpackedMixed.map((f) => [f.label, f.content])).toEqual([
+      ["Bed mobility", ""],
+      ["Turning", "1 mild A"],
+      ["Bridging", "1 mod A"],
+      ["Transfer", ""],
+      ["Lying<> Sitting", "1 mild A"],
+      ["Bed<> Chair", "1 mild A"],
+      ["Sitting<>Standing", "SBA"],
+    ]);
+
+    // 3. ~10% manual clinician override in UI: when clinician manually fills parent Bed mobility or Transfer before export,
+    //    export outputs ONLY the parent field and omits sub-items (mutual exclusion)
+    const manualParentOverride = [
       { label: "Bed mobility", content: "independent" },
       { label: "Turning", content: "1 mild A" },
       { label: "Bridging", content: "independent" },
-    ]);
-    expect(withDirectBed.map((f) => [f.label, f.content])).toEqual([
-      ["Bed mobility", "independent"],
-      ["Turning", ""],
-      ["Bridging", ""],
-    ]);
-    expect(isSubitemCoveredByParent("Turning", withDirectBed)).toBe(true);
-    expect(isSubitemCoveredByParent("Bridging", withDirectBed)).toBe(true);
-    expect(countPendingFields(withDirectBed.map((f) => ({ ...f, evidenceSnippet: "" })))).toBe(0);
+      { label: "Transfer", content: "1 mod A with frame" },
+      { label: "Lying<> Sitting", content: "independent" },
+      { label: "Bed<> Chair", content: "independent" },
+      { label: "Sitting<>Standing", content: "SBA" },
+    ];
+    expect(isSubitemCoveredByParent("Turning", manualParentOverride)).toBe(true);
+    expect(isSubitemCoveredByParent("Bridging", manualParentOverride)).toBe(true);
+    expect(isSubitemCoveredByParent("Lying<> Sitting", manualParentOverride)).toBe(true);
+    expect(isSubitemCoveredByParent("Bed<> Chair", manualParentOverride)).toBe(true);
+    expect(isSubitemCoveredByParent("Sitting<>Standing", manualParentOverride)).toBe(true);
+    expect(countPendingFields(manualParentOverride.map((f) => ({ ...f, evidenceSnippet: "" })))).toBe(0);
 
     const directDocx = buildProgressDocx({
       date: "30.11.2026",
-      fields: withDirectBed,
+      fields: manualParentOverride,
     });
     const directDocxText = visibleText(new PizZip(directDocx).file("word/document.xml")?.asText() ?? "");
     expect(directDocxText).toContain("Bed mobility: independent");
     expect(directDocxText).not.toContain("Turning");
     expect(directDocxText).not.toContain("Bridging");
+    expect(directDocxText).toContain("Transfer: 1 mod A with frame");
+    expect(directDocxText).not.toContain("Lying<> Sitting");
+    expect(directDocxText).not.toContain("Bed<> Chair");
+    expect(directDocxText).not.toContain("Sitting<>Standing");
 
     const directPlain = formatCaseProgressText({
       facts: { ...emptyFacts("30.11.2026"), name: "陳大文", caseNumber: "26001S" },
-      fields: withDirectBed.map((f) => ({ ...f, evidenceSnippet: "" })),
+      fields: manualParentOverride.map((f) => ({ ...f, evidenceSnippet: "" })),
     });
     expect(directPlain).toContain("Bed mobility: independent");
     expect(directPlain).not.toContain("Turning");
     expect(directPlain).not.toContain("Bridging");
+    expect(directPlain).toContain("Transfer: 1 mod A with frame");
+    expect(directPlain).not.toContain("Lying<> Sitting");
+    expect(directPlain).not.toContain("Sitting<>Standing");
 
-    // 2. When Bed mobility has NO input -> outputs "Bed mobility:" title AND both sub-items ("Turning: ..." and "Bridging: ...")
+    // 4. Walking inference with sub-items present populates sub-items and leaves parent headers blank
     const fromWalkingWithSubs = applyClinicalCommonSense([
       { label: "Bed mobility", content: "" },
       { label: "Turning", content: "" },
       { label: "Bridging", content: "" },
+      { label: "Transfer", content: "" },
+      { label: "Lying<> Sitting", content: "" },
+      { label: "Bed<> Chair", content: "" },
+      { label: "Sitting<>Standing", content: "" },
       { label: "Indoor", content: "independent with stick" },
     ]);
     expect(fromWalkingWithSubs.find((f) => f.label === "Bed mobility")?.content).toBe("");
     expect(fromWalkingWithSubs.find((f) => f.label === "Turning")?.content).toBe("independent");
     expect(fromWalkingWithSubs.find((f) => f.label === "Bridging")?.content).toBe("independent");
-    expect(isParentFieldCoveredBySubitems("Bed mobility", fromWalkingWithSubs)).toBe(true);
-    expect(countPendingFields(fromWalkingWithSubs.map((f) => ({ ...f, evidenceSnippet: "" })))).toBe(0);
-
-    const subitemsDocx = buildProgressDocx({
-      date: "30.11.2026",
-      fields: fromWalkingWithSubs,
-    });
-    const subitemsDocxText = visibleText(new PizZip(subitemsDocx).file("word/document.xml")?.asText() ?? "");
-    expect(subitemsDocxText).toContain("Bed mobility:");
-    expect(subitemsDocxText).toContain("Turning: independent");
-    expect(subitemsDocxText).toContain("Bridging: independent");
+    expect(fromWalkingWithSubs.find((f) => f.label === "Transfer")?.content).toBe("");
+    expect(fromWalkingWithSubs.find((f) => f.label === "Lying<> Sitting")?.content).toBe("independent");
+    expect(fromWalkingWithSubs.find((f) => f.label === "Bed<> Chair")?.content).toBe("independent");
+    expect(fromWalkingWithSubs.find((f) => f.label === "Sitting<>Standing")?.content).toBe("independent");
 
     const subitemsPlain = formatCaseProgressText({
       facts: { ...emptyFacts("30.11.2026"), name: "陳大文", caseNumber: "26001S" },
       fields: fromWalkingWithSubs.map((f) => ({ ...f, evidenceSnippet: "" })),
     });
     expect(subitemsPlain).toContain("Bed mobility:\nTurning: independent\nBridging: independent");
+    expect(subitemsPlain).toContain("Transfer:\n  Lying<> Sitting: independent\n  Bed<> Chair: independent\n  Sitting<>Standing: independent");
 
-    // 3. Completely blank Bed mobility + blank sub-items still outputs "Bed mobility:" + "Turning:" + "Bridging:"
+    // 5. Completely blank Bed mobility + blank sub-items still outputs "Bed mobility:" + "Turning:" + "Bridging:"
     const allBlankBedDocx = buildProgressDocx({
       date: "30.11.2026",
       fields: [

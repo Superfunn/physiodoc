@@ -353,6 +353,22 @@ function buildClinicalParagraphs(labels: string[], content: Map<string, string>,
       continue;
     }
 
+    if (slot.key === "transfer") {
+      const subs = subItems.get("transfer") ?? [];
+      if (!presentSlots.has("transfer") && !direct && subs.length === 0) {
+        continue;
+      }
+      if (direct) {
+        // Clinician manually filled parent Transfer (10% override): output ONLY Transfer, omit sub-items
+        lines.push(...renderParentWithSubitems("Transfer", direct));
+      } else if (subs.length > 0) {
+        lines.push("Transfer:", ...subs);
+      } else {
+        lines.push("Transfer:");
+      }
+      continue;
+    }
+
     const subs = subItems.get(slot.key) ?? [];
     const combined = [direct, ...subs].filter(Boolean).join("\n");
     const shouldEmit =
