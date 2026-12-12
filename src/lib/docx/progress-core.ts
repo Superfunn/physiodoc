@@ -177,7 +177,17 @@ const CANONICAL_SLOTS: OrderedSlot[] = [
   },
   {
     key: "vitals",
-    render: (val) => (val ? splitLines(stripLeadingPrefix(val, "Vitals")) : []),
+    render: (val) => {
+      if (!val) return [];
+      const cleaned = stripLeadingPrefix(
+        stripLeadingPrefix(stripLeadingPrefix(val, "Vital sign"), "Vital signs"),
+        "Vitals",
+      );
+      if (!cleaned) return [];
+      const lines = splitLines(cleaned);
+      if (lines.length <= 1) return [`Vital sign: ${lines[0] ?? cleaned}`];
+      return [`Vital sign: ${lines[0]}`, ...lines.slice(1)];
+    },
   },
   {
     key: "co",
@@ -244,7 +254,15 @@ function classifyLabelKey(label: string): { slot?: string; parent?: string; subL
   if (norm === "hpi") return { slot: "hpi" };
   if (norm === "premobid" || norm === "premorbid") return { slot: "premorbid" };
   if (norm === "近半年跌倒" || norm.startsWith("hx of fall")) return { slot: "fall" };
-  if (norm === "vitals" || norm === "bp" || norm === "spo2") return { slot: "vitals" };
+  if (
+    norm === "vital sign" ||
+    norm === "vital signs" ||
+    norm === "vitals" ||
+    norm === "bp" ||
+    norm === "spo2"
+  ) {
+    return { slot: "vitals" };
+  }
   if (norm === "c/o") return { slot: "co" };
   if (norm === "rom" || norm === "arom" || norm === "prom") return { slot: "rom" };
   if (norm.startsWith("power") || norm === "mmt") return { slot: "power" };

@@ -239,83 +239,91 @@ function detectAidFlags(rawText: string): {
 
 /**
  * Extracts an explicitly documented EMS total score (0–20) from raw consult notes
- * (e.g. "EMS 16/20", "EMS: 15", "EMS 14分"), ignoring unrelated numbers.
+ * (e.g. "EMS 16/20", "EMS: 15", "EMS 14分"), preferring the LATEST occurrence in the note
+ * so clinician updates at the bottom override older copied medical record scores.
  */
 export function parseExplicitEmsFromNote(note?: string): number | null {
   const text = (note ?? "").trim();
   if (!text) return null;
-  const match = text.match(
-    /\bems\s*(?:score\s*)?(?:[:：=]\s*(\d{1,2})(?:\s*\/\s*20)?|(\d{1,2})\s*\/\s*20|(\d{1,2})\s*分)(?=$|[\s,，;；.。)）\]])/i,
-  );
-  if (!match) return null;
-  const rawNum = match[1] ?? match[2] ?? match[3];
-  if (!rawNum) return null;
-  const num = Number.parseInt(rawNum, 10);
-  return num >= 0 && num <= 20 ? num : null;
+  const regex =
+    /\bems\s*(?:score\s*)?(?:[:：=]\s*(\d{1,2})(?:\s*\/\s*20)?|(\d{1,2})\s*\/\s*20|(\d{1,2})\s*分)(?=$|[\s,，;；.。)）\]])/gi;
+  let latest: number | null = null;
+  for (const match of text.matchAll(regex)) {
+    const rawNum = match[1] ?? match[2] ?? match[3];
+    if (!rawNum) continue;
+    const num = Number.parseInt(rawNum, 10);
+    if (num >= 0 && num <= 20) {
+      latest = num;
+    }
+  }
+  return latest;
 }
 
 function parseExplicitStsSpeedScore(text: string): number | null {
   if (!text) return null;
-  if (/<\s*3\s*(?:s|sec|secs|seconds?|秒)|under\s+3\s*(?:s|sec|seconds?)|3\s*秒(?:內|以內)/i.test(text)) {
-    return 3;
+  const matches: Array<{ index: number; score: number }> = [];
+  for (const m of text.matchAll(/<\s*3\s*(?:s|sec|secs|seconds?|秒)|under\s+3\s*(?:s|sec|seconds?)|3\s*秒(?:內|以內)/gi)) {
+    matches.push({ index: m.index ?? 0, score: 3 });
   }
-  if (/(?:>=|≥|>|over)\s*3\s*(?:s|sec|secs|seconds?|秒)|(?:超過|多過)\s*3\s*秒/i.test(text)) {
-    return 2;
+  for (const m of text.matchAll(/(?:>=|≥|>|over)\s*3\s*(?:s|sec|secs|seconds?|秒)|(?:超過|多過)\s*3\s*秒/gi)) {
+    matches.push({ index: m.index ?? 0, score: 2 });
   }
-  return null;
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => a.index - b.index);
+  return matches[matches.length - 1]!.score;
 }
 
 function parseExplicitTimedWalkScore(text: string): number | null {
   if (!text) return null;
-  if (/(?:未能(?:行完)?|不能(?:行完)?|unable\s+to\s+(?:cover|complete|walk))\s*6\s*(?:m\b|metres?|meters?|米)/i.test(text)) {
-    return 0;
+  const matches: Array<{ index: number; score: number }> = [];
+  for (const m of text.matchAll(/(?:未能(?:行完)?|不能(?:行完)?|unable\s+to\s+(?:cover|complete|walk))\s*6\s*(?:m\b|metres?|meters?|米)/gi)) {
+    matches.push({ index: m.index ?? 0, score: 0 });
   }
-  if (/(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)[^.\n;；]{0,20}(?:<\s*15\s*(?:s|sec|secs|seconds?|秒)|under\s+15\s*(?:s|sec))/i.test(text)) {
-    return 3;
+  for (const m of text.matchAll(/(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)[^.\n;；]{0,20}(?:<\s*15\s*(?:s|sec|secs|seconds?|秒)|under\s+15\s*(?:s|sec))/gi)) {
+    matches.push({ index: m.index ?? 0, score: 3 });
   }
-  if (/(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)[^.\n;；]{0,20}(?:1[56]\s*[-–~至]\s*30\s*(?:s|sec|secs|seconds?|秒))/i.test(text)) {
-    return 2;
+  for (const m of text.matchAll(/(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)[^.\n;；]{0,20}(?:1[56]\s*[-–~至]\s*30\s*(?:s|sec|secs|seconds?|秒))/gi)) {
+    matches.push({ index: m.index ?? 0, score: 2 });
   }
-  if (/(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)[^.\n;；]{0,20}(?:>\s*30\s*(?:s|sec|secs|seconds?|秒)|over\s+30\s*(?:s|sec))/i.test(text)) {
-    return 1;
+  for (const m of text.matchAll(/(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)[^.\n;；]{0,20}(?:>\s*30\s*(?:s|sec|secs|seconds?|秒)|over\s+30\s*(?:s|sec))/gi)) {
+    matches.push({ index: m.index ?? 0, score: 1 });
   }
-  const exact = text.match(
-    /(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)\s*(?:timed?\s*walk\w*|walk\w*|gait|步行|計時|行)?\s*[:：=-]?\s*(?:約\s*|~)?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?|秒)/i,
-  );
-  if (exact) {
-    const secs = Number.parseFloat(exact[1]);
+  for (const m of text.matchAll(
+    /(?:\b6\s*(?:m\b|metres?|meters?)|6\s*米)\s*(?:timed?\s*walk\w*|walk\w*|gait|步行|計時|行)?\s*[:：=-]?\s*(?:約\s*|~)?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?|秒)/gi,
+  )) {
+    const secs = Number.parseFloat(m[1] ?? "");
     if (Number.isFinite(secs) && secs > 0) {
-      if (secs <= 15) return 3;
-      if (secs <= 30) return 2;
-      return 1;
+      matches.push({ index: m.index ?? 0, score: secs <= 15 ? 3 : secs <= 30 ? 2 : 1 });
     }
   }
-  return null;
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => a.index - b.index);
+  return matches[matches.length - 1]!.score;
 }
 
 function parseExplicitFunctionalReachScore(text: string): number | null {
   if (!text) return null;
-  if (/(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)[^.\n;；]{0,16}(?:>\s*20\s*cm|over\s+20\s*cm)/i.test(text)) {
-    return 4;
+  const matches: Array<{ index: number; score: number }> = [];
+  for (const m of text.matchAll(/(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)[^.\n;；]{0,16}(?:>\s*20\s*cm|over\s+20\s*cm)/gi)) {
+    matches.push({ index: m.index ?? 0, score: 4 });
   }
-  if (/(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)[^.\n;；]{0,16}(?:10\s*[-–~至]\s*20\s*cm)/i.test(text)) {
-    return 2;
+  for (const m of text.matchAll(/(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)[^.\n;；]{0,16}(?:10\s*[-–~至]\s*20\s*cm)/gi)) {
+    matches.push({ index: m.index ?? 0, score: 2 });
   }
-  if (/(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)[^.\n;；]{0,16}(?:<\s*10\s*cm|under\s+10\s*cm|unable|不能)/i.test(text)) {
-    return 0;
+  for (const m of text.matchAll(/(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)[^.\n;；]{0,16}(?:<\s*10\s*cm|under\s+10\s*cm|unable|不能)/gi)) {
+    matches.push({ index: m.index ?? 0, score: 0 });
   }
-  const exact = text.match(
-    /(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)\s*[:：=-]?\s*(?:約\s*|~)?(\d+(?:\.\d+)?)\s*cm\b/i,
-  );
-  if (exact) {
-    const cm = Number.parseFloat(exact[1]);
+  for (const m of text.matchAll(
+    /(?:\bfunctional\s+reach\b|\bfr\b|功能性前伸|前伸測試|前伸)\s*[:：=-]?\s*(?:約\s*|~)?(\d+(?:\.\d+)?)\s*cm\b/gi,
+  )) {
+    const cm = Number.parseFloat(m[1] ?? "");
     if (Number.isFinite(cm) && cm >= 0) {
-      if (cm > 20) return 4;
-      if (cm >= 10) return 2;
-      return 0;
+      matches.push({ index: m.index ?? 0, score: cm > 20 ? 4 : cm >= 10 ? 2 : 0 });
     }
   }
-  return null;
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => a.index - b.index);
+  return matches[matches.length - 1]!.score;
 }
 
 function scoreTwoPointTransfer(text: string): number | null {

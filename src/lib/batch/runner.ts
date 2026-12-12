@@ -1,5 +1,6 @@
 import { applyClinicalCommonSense } from "@/lib/workspace/clinical-inference";
 import { applyAutoEmsToDraftFields } from "@/lib/workspace/ems";
+import { applyAutoVitalSignToDraftFields } from "@/lib/workspace/vital-sign";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { summariseMask } from "@/lib/workspace/mask-summary";
 import type { PastedField } from "@/lib/workspace/paste-progress";
@@ -129,7 +130,7 @@ export function buildClipboardPromptForCases(
 ): string {
   const header = [
     "請根據以下多位物理治療個案的會診說明，分別整理英文臨床短句 Progress Note（不可自行補上未提及的正常分數或療程總次數）。",
-    "臨床要點：1) 若有下肢無力 C/O 只寫 `LL weakness`；2) 若病人能自己行出街（Outdoor 獨立行），Indoor 亦須同步填對應獨立步行，MFAC 填 `VII`；3) 用 frame/rollator 者 Standing balance 必為 `poor`；4) EMS（/20）須與活動能力一致：徒手行出街 `18–20/20`、用 stick 行出街 `17–18/20`、室內 stick/quad `14–16/20`、室內 frame/rollator `10–11/20`、SBA 監督行 `7–9/20`、需人扶行 `≤5/20`。",
+    "臨床要點：1) 【筆記後半段高權重】前面段落多為複製自病歷的舊資料，若後面段落有寫相同參數（血壓／SpO2、步行、轉移、肌力、EMS、HBT 等）屬最新更新，一律以後面最新更新覆蓋前面舊資料；2) Vital sign 若無特別寫血壓／SpO2 寫 `stable`；有血壓脈搏寫 `BP: 103/75 P68`；有 SpO2 寫 `SpO2 X% on RA` 或 `SpO2 X% on LTO2`；3) 若有下肢無力 C/O 只寫 `LL weakness`；4) 若病人能自己行出街（Outdoor 獨立行），Indoor 亦須同步填對應獨立步行，MFAC 填 `VII`；5) 用 frame/rollator 者 Standing balance 必為 `poor`；6) EMS（/20）須與活動能力一致：徒手行出街 `18–20/20`、用 stick 行出街 `17–18/20`、室內 stick/quad `14–16/20`、室內 frame/rollator `10–11/20`、SBA 監督行 `7–9/20`、需人扶行 `≤5/20`。",
     `標準欄位：${labels.join("、")}`,
     "---",
   ].join("\n");
@@ -441,8 +442,11 @@ export async function processSingleBatchCase(params: {
           evidenceSnippet: "",
         }));
       const withRequiredSlots = [...withPreferredRom, ...missingStandardSlots];
-      draftedFields = applyAutoEmsToDraftFields(
-        applyClinicalCommonSense(sortProgressFields(withRequiredSlots)),
+      draftedFields = applyAutoVitalSignToDraftFields(
+        applyAutoEmsToDraftFields(
+          applyClinicalCommonSense(sortProgressFields(withRequiredSlots)),
+          isolatedSession.note,
+        ),
         isolatedSession.note,
       );
     }

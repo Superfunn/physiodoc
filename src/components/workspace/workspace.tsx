@@ -102,6 +102,11 @@ import {
   type EmsBreakdown,
   type EmsItemKey,
 } from "@/lib/workspace/ems";
+import {
+  applyAutoVitalSignToDraftFields,
+  isVitalSignLabel,
+  normalizeVitalSignShorthand,
+} from "@/lib/workspace/vital-sign";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { isStrokePowerFormat } from "@/lib/workspace/stroke-power";
 import { parsePastedProgress, type PastedField } from "@/lib/workspace/paste-progress";
@@ -449,7 +454,13 @@ export function Workspace() {
   const labels = useMemo(() => {
     const base = status?.labels ?? [];
     if (base.length === 0) return [];
-    const ensured = base.some((l) => l.trim().toLowerCase() === "ems") ? base : [...base, "EMS"];
+    let ensured = base.map((l) => (isVitalSignLabel(l) ? "Vital sign" : l));
+    if (!ensured.some((l) => isVitalSignLabel(l))) {
+      ensured = [...ensured, "Vital sign"];
+    }
+    if (!ensured.some((l) => l.trim().toLowerCase() === "ems")) {
+      ensured = [...ensured, "EMS"];
+    }
     return sortProgressLabels(ensured);
   }, [status?.labels]);
   const selected = templates.find((item) => item.fileName === selectedFile) ?? null;
@@ -611,22 +622,29 @@ export function Workspace() {
       return;
     }
     const payload = result.payload;
-    const withEms = sortProgressLabels(
-      payload.labels.some((l) => l.trim().toLowerCase() === "ems")
-        ? payload.labels
-        : [...payload.labels, "EMS"],
-    );
+    let baseLabels = payload.labels.map((l) => (isVitalSignLabel(l) ? "Vital sign" : l));
+    if (!baseLabels.some((l) => isVitalSignLabel(l))) {
+      baseLabels = [...baseLabels, "Vital sign"];
+    }
+    if (!baseLabels.some((l) => l.trim().toLowerCase() === "ems")) {
+      baseLabels = [...baseLabels, "EMS"];
+    }
+    const withEms = sortProgressLabels(baseLabels);
     setStatus({ ...payload, labels: withEms });
     setFields((current) => {
       if (current.length === 0) {
         return withEms.map((label) => ({ label, content: "", evidenceSnippet: "" }));
       }
-      const migrated = migrateLegacyBalanceFields(current);
+      const migrated = migrateLegacyBalanceFields(current).map((f) =>
+        isVitalSignLabel(f.label) ? { ...f, label: "Vital sign" } : f,
+      );
       const existingNorms = new Set(migrated.map((f) => f.label.trim().toLowerCase()));
       const hasRomField = migrated.some((f) => isRomFieldLabel(f.label));
+      const hasVitalField = migrated.some((f) => isVitalSignLabel(f.label));
       const missing = withEms
         .filter((label) => {
           if (isRomFieldLabel(label) && hasRomField) return false;
+          if (isVitalSignLabel(label) && hasVitalField) return false;
           return !existingNorms.has(label.trim().toLowerCase());
         })
         .map((label) => ({ label, content: "", evidenceSnippet: "" }));
@@ -763,10 +781,13 @@ export function Workspace() {
     factsRef.current = cloned.facts;
     titleRawRef.current = cloned.titleRaw;
     setFacts(cloned.facts);
-    const syncedFields =
+    const rawSyncedFields =
       cloned.fields.length > 0
-        ? cloned.fields
+        ? cloned.fields.map((f) => (isVitalSignLabel(f.label) ? { ...f, label: "Vital sign" } : f))
         : fallbackLabels.map((label) => ({ label, content: "", evidenceSnippet: "" }));
+    const syncedFields = rawSyncedFields.some((f) => isVitalSignLabel(f.label))
+      ? rawSyncedFields
+      : sortProgressFields([...rawSyncedFields, { label: "Vital sign", content: "", evidenceSnippet: "" }]);
     setFields(syncedFields);
     setEmsManualScores(cloned.emsManualScores ?? {});
     setEmsClearedKeys(cloned.emsClearedKeys ?? {});
@@ -1256,8 +1277,11 @@ export function Workspace() {
             evidenceSnippet: "",
           }));
         const withRequiredSlots = [...withPreferredRom, ...missingStandardSlots];
-        draftedFields = applyAutoEmsToDraftFields(
-          applyClinicalCommonSense(sortProgressFields(withRequiredSlots)),
+        draftedFields = applyAutoVitalSignToDraftFields(
+          applyAutoEmsToDraftFields(
+            applyClinicalCommonSense(sortProgressFields(withRequiredSlots)),
+            lockedNote,
+          ),
           lockedNote,
         );
         const nextFields = draftedFields.map((f) => ({
@@ -3136,9 +3160,12 @@ export function Workspace() {
                     const hasExplicitPastedEms = Boolean(
                       parsedPasted.find((f) => f.label.trim().toLowerCase() === "ems")?.content.trim(),
                     );
-                    const nextFields = hasExplicitPastedEms
+                    const withEmsPasted = hasExplicitPastedEms
                       ? parsedPasted
                       : applyAutoEmsToDraftFields(parsedPasted, note);
+                    const nextFields = applyAutoVitalSignToDraftFields(withEmsPasted, note, {
+                      preserveExistingContent: true,
+                    });
                     setEmsManualScores({});
                     setEmsClearedKeys({});
                     setEmsCustomTotal(hasExplicitPastedEms);
@@ -3623,8 +3650,18 @@ export function Workspace() {
                             }}
                             onBlur={() => {
                               if (!isBoundActiveCase()) return;
+                              const isVitalField = isVitalSignLabel(field.label);
                               setFields((current) =>
-                                applyClinicalCommonSense(current, { preserveDirectParents: true }),
+                                applyClinicalCommonSense(
+                                  isVitalField
+                                    ? current.map((item) =>
+                                        item.label === field.label
+                                          ? { ...item, content: normalizeVitalSignShorthand(item.content) }
+                                          : item,
+                                      )
+                                    : current,
+                                  { preserveDirectParents: true },
+                                ),
                               );
                             }}
                             onChange={(event) => {
@@ -3650,8 +3687,18 @@ export function Workspace() {
                             }}
                             onBlur={() => {
                               if (!isBoundActiveCase()) return;
+                              const isVitalField = isVitalSignLabel(field.label);
                               setFields((current) =>
-                                applyClinicalCommonSense(current, { preserveDirectParents: true }),
+                                applyClinicalCommonSense(
+                                  isVitalField
+                                    ? current.map((item) =>
+                                        item.label === field.label
+                                          ? { ...item, content: normalizeVitalSignShorthand(item.content) }
+                                          : item,
+                                      )
+                                    : current,
+                                  { preserveDirectParents: true },
+                                ),
                               );
                             }}
                             onChange={(event) => {

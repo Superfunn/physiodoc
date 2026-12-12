@@ -111,7 +111,17 @@ export function formatCaseProgressText(
     const val = field.content.replaceAll("待治療師填寫", "").trim();
     const norm = field.label.trim().toLowerCase();
 
-    if (!val && (norm === "vitals" || norm === "ems")) continue;
+    if (!val && (norm === "vital sign" || norm === "vital signs" || norm === "vitals" || norm === "ems")) {
+      continue;
+    }
+
+    if (norm === "vital sign" || norm === "vital signs" || norm === "vitals") {
+      const cleanedVital = val.replace(/^(?:vital\s*signs?|vitals)\s*[:：]\s*/i, "").trim();
+      if (cleanedVital) {
+        bodyLines.push(`Vital sign: ${cleanedVital}`);
+      }
+      continue;
+    }
 
     if (norm === "居住情況" || norm.startsWith("live")) {
       if (val) {

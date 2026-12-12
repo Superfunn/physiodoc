@@ -1,6 +1,7 @@
 import type { LocalConfig } from "@/lib/config";
 import { progressLabels } from "@/lib/docx/progress-core";
 import { sortProgressLabels } from "@/lib/workspace/progress-order";
+import { isVitalSignLabel } from "@/lib/workspace/vital-sign";
 
 export function buildOrderedProgressLabels(config: LocalConfig, skillMarkdown?: string | null): string[] {
   const base = progressLabels(config, skillMarkdown);
@@ -29,6 +30,9 @@ export function buildOrderedProgressLabels(config: LocalConfig, skillMarkdown?: 
       if (/^(?:a|p)?rom$/.test(tNorm) && /^(?:a|p)?rom$/.test(eNorm)) {
         return true;
       }
+      if (isVitalSignLabel(tNorm) && isVitalSignLabel(eNorm)) {
+        return true;
+      }
       return false;
     });
   };
@@ -49,7 +53,11 @@ export function buildOrderedProgressLabels(config: LocalConfig, skillMarkdown?: 
       continue;
     }
     const normalizedLabel =
-      norm === "premobid" || norm === "premorbid" ? config.premorbidSpelling : raw.trim();
+      norm === "premobid" || norm === "premorbid"
+        ? config.premorbidSpelling
+        : isVitalSignLabel(norm)
+          ? "Vital sign"
+          : raw.trim();
     if (normalizedLabel && !hasEquivalent(normalizedLabel)) {
       collected.push(normalizedLabel);
     }
@@ -61,6 +69,7 @@ export function buildOrderedProgressLabels(config: LocalConfig, skillMarkdown?: 
     "HPI",
     config.premorbidSpelling,
     "近半年跌倒",
+    "Vital sign",
     "C/O",
     "ROM",
     "Power",

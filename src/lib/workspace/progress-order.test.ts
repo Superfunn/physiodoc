@@ -14,6 +14,7 @@ describe("Charles's canonical Progress clinical writing sequence", () => {
     const idxHpi = labels.indexOf("HPI");
     const idxPremobid = labels.indexOf("Premobid");
     const idxFall = labels.indexOf("近半年跌倒");
+    const idxVital = labels.indexOf("Vital sign");
     const idxCo = labels.indexOf("C/O");
 
     expect(idxLiving).toBe(0);
@@ -21,7 +22,8 @@ describe("Charles's canonical Progress clinical writing sequence", () => {
     expect(idxPmhx).toBeLessThan(idxHpi);
     expect(idxHpi).toBeLessThan(idxPremobid);
     expect(idxPremobid).toBeLessThan(idxFall);
-    expect(idxFall).toBeLessThan(idxCo);
+    expect(idxFall).toBeLessThan(idxVital);
+    expect(idxVital).toBeLessThan(idxCo);
 
     // 2. Physical exam: ROM & Power together right after C/O
     const idxRom = labels.indexOf("ROM");
@@ -110,6 +112,7 @@ describe("Charles's canonical Progress clinical writing sequence", () => {
       "HPI",
       "Premorbid",
       "近半年跌倒",
+      "Vital sign",
       "C/O",
       "ROM",
       "Power",

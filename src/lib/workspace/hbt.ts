@@ -20,7 +20,7 @@ const HBT_REFUSED_PATTERNS: readonly RegExp[] = [
 ];
 
 const POSITIVE_HBT_OVERRIDE_RE =
-  /\b(?:no\s+longer\s+refus\w+|not\s+refus\w+|without\s+refus\w+)\b/i;
+  /\b(?:no\s+longer\s+refus\w+|not\s+refus\w+|without\s+refus\w+|agree[ds]?\s+(?:for\s+|to\s+)?hbt|accept(?:ed|s)?\s+(?:for\s+)?hbt|keen\s+(?:for|on)\s+hbt|for\s+hbt\s+\d+\s*(?:sessions?|次|節)?|hbt\s*(?:x\s*)?\d+\s*(?:sessions?|次|節))\b|(?:同意|接受|參加|參與|安排|要做|肯做)[\s:：\-–—]*(?:參加|接受|做)?[\s:：\-–—]*hbt\b/i;
 
 function textHasHbtRefused(raw: string | null | undefined): boolean {
   if (!raw) return false;
@@ -28,17 +28,22 @@ function textHasHbtRefused(raw: string | null | undefined): boolean {
   if (!normalized) return false;
   if (!/hbt/i.test(normalized)) return false;
 
-  // Check clause by clause (split by line/semicolon/period) so unrelated clauses don't interfere
+  // Evaluate clauses chronologically top-to-bottom so a later update ("For HBT 6 sessions" / "同意做 HBT")
+  // overrides an earlier copied medical-record mention ("previously refused HBT"), and vice versa.
   const clauses = normalized.split(/[\r\n;；。]+/);
+  let refused = false;
   for (const clause of clauses) {
     const c = clause.trim();
     if (!c || !/hbt/i.test(c)) continue;
-    if (POSITIVE_HBT_OVERRIDE_RE.test(c)) continue;
-    if (HBT_REFUSED_PATTERNS.some((re) => re.test(c))) {
-      return true;
+    if (HBT_REFUSED_PATTERNS.some((re) => re.test(c)) && !/\b(?:no\s+longer\s+refus\w+|not\s+refus\w+|without\s+refus\w+)\b/i.test(c)) {
+      refused = true;
+      continue;
+    }
+    if (POSITIVE_HBT_OVERRIDE_RE.test(c)) {
+      refused = false;
     }
   }
-  return false;
+  return refused;
 }
 
 /**

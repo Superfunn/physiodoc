@@ -13,6 +13,8 @@ import {
   sanitizeVagueTransferValue,
 } from "@/lib/workspace/clinical-inference";
 import { applyAutoEmsToDraftFields } from "@/lib/workspace/ems";
+import { formatPrioritizedNoteForPrompt, splitNoteByRecency } from "@/lib/workspace/note-priority";
+import { applyAutoVitalSignToDraftFields } from "@/lib/workspace/vital-sign";
 import { summariseMask } from "@/lib/workspace/mask-summary";
 import { getPresetForField } from "@/lib/workspace/progress-options";
 import { sortProgressFields } from "@/lib/workspace/progress-order";
@@ -79,7 +81,8 @@ export async function draftProgress(input: {
     {
       role: "system" as const,
       content: [
-        "你只可整理已提供的文字。來源沒有提到的欄位可直接省略（或將 content 與 evidenceSnippet 設為空字串），不可補上正常、穩定或無跌倒。不可寫療程總次數、共幾次或每星期幾次。",
+        "你只可整理已提供的文字。來源沒有提到的欄位可直接省略（或將 content 與 evidenceSnippet 設為空字串），不可補上正常、穩定或無跌倒（Vital sign 欄位例外，見下方規則）。不可寫療程總次數、共幾次或每星期幾次。",
+        "Vital sign 欄位規則：若會診說明無特別提及血壓、脈搏或血氧（SpO2），content 必須寫 `stable`；若有寫血壓及脈搏（例如 `103/75 68` 或 `BP 103/75 P68`），統一寫成 `BP: 103/75 P68`（只有血壓則寫 `BP: 103/75`）；若有寫 SpO2，必須寫成 `SpO2 X% on RA`（如病人用長期氧氣／氧氣機／LTO2 則寫 `SpO2 X% on LTO2`）；血壓與 SpO2 同時出現時以逗號分隔（如 `BP: 103/75 P68, SpO2 98% on RA`）。",
         "欄位 content 必須用英文，寫成物理治療進度紀錄的短句，不要寫中文，不要寫完整段落。沿用治療師的用字，例如 Walking 寫 indoor walking with stick，C/O 寫 LL weakness，Sitting<>Standing 寫 1 mild A。Sitting balance (Static)、Sitting balance (Dynamic)、Standing balance (Static)、Standing balance (Dynamic) 四欄必須分開各自只填單一等級（如 good、sat、fair、poor），不可合併在同一格。",
         "C/O（Chief Complaint 主訴）`LL weakness` 9 成優先規則：約 90% 個案嘅 C/O 都只寫 `LL weakness`。只要病人有任何下肢無力、腳無力、腳軟、行路無力、體弱／deconditioning 等情況（即 `LL weakness` 適用時），C/O **只可寫 `LL weakness` 兩個字**，切勿加寫任何其他症狀、修飾字或補充句（不可寫 `and ...`、`with ...`、`; ...`、平衡差、痛楚或擔憂）！只有喺完全無下肢無力而明顯屬單一其他主訴（如 `LBP`、`Rt knee pain`、`Lt shoulder pain`）時，先寫該單一 2–4 字主訴。絕對不可把 VAS/NPRS 痛楚分數（如 `6/10`）寫進 C/O（分數只屬於 `Pain` 欄位），亦不可把心理或家居擔憂放進 C/O！C/O 的 suggestedOptions 保持簡短，不要亂加冗長選項。",
         "Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）絕對不可單寫含糊字眼如 difficult、poor、hard、fair、weak、slow 或 need help！必須寫明 independent（或 modified independent with [aid] / independent with frame），或寫清楚幾多人幫手及點幫手法（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist）。如果中文紀錄只籠統提到「轉移有困難／起身困難／過床要幫手／需協助」而無講明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），並在 suggestedOptions 提供對應協助等級選項！此外，只要欄位清單包含子分項（Turning、Bridging 及 Lying<> Sitting、Bed<> Chair、Sitting<>Standing），當紀錄寫 `Bed mobility independent`、`Transfer independent` 或其他整體程度（如 `1 mild A`、`1 mod A`）時，切勿直接填入 `Bed mobility` 或 `Transfer` 母欄，必須將母欄留空字串 `\"\"`，改為拆入對應的子分項！",
@@ -87,6 +90,7 @@ export async function draftProgress(input: {
         "Power 只可寫 MMT 分數，格式像 UL: 4+ ; LL: 4+。只寫來源講明的分數和部位，不可把無力、weakness 寫進 Power，也不可自行估分。來源沒有 0 至 5 的分數時，Power 留空，無力的描述放到 C/O。",
         "EMS 欄位（滿分 20 分，格式如 18/20）：若原文已寫明 EMS 分數則照填（如 16/20）；否則必須嚴格按病人整體活動能力合算 7 項（徒手行出街 18–20/20、用 stick 行出街 17–18/20、室內獨立 stick/quad 14–16/20、室內獨立助行架 frame/rollator 10–11/20、SBA 監督行 7–9/20、需人扶行 ≤5/20），絕對不可受相似個案影響而對識得自己行出街的病人填低過 14/20！",
         "Mx 欄位：若會診說明有提及 HBT 堂數（例如 4 sessions、6 sessions、8 sessions、hbt 4 sessions）或拒絕 HBT（例如 refused hbt、hbt refused、唔要 HBT），必須按治療師慣用句式寫入 Mx（例如 For HBT 6 sessions 或 HBT refused），多於一項時以 `; ` 分隔（例如 Strengthening ex taught; Fall prevention education; For HBT 6 sessions）。若原文未提及 HBT 堂數或拒絕與否，切勿自行猜測堂數，留待治療師點選 MC。",
+        "【會診筆記後半段高權重／最新更新覆蓋規則】：會診說明前半部常為複製自醫院病歷、轉介信或出院摘要的舊紀錄，而後半部（尤其 <LATEST_CLINICIAN_UPDATE> 區塊或較後出現的段落／句子）是治療師今日最新評估更新。當後半部與前半部提及相同臨床參數（例如 Vital sign 血壓／脈搏／SpO2、C/O、ROM、Power、Bed mobility、Transfer、Sitting/Standing balance、Walking 助行器或獨立程度、MFAC、EMS、HBT 堂數或拒絕與否）而內容不同或有進展／退步時，必須給予後半部最高權重，一律採用後面最新更新來生成 Progress，強制覆蓋前半部舊數據！前半部只保留後面未有更新的背景資訊（如居住情況、PMHx、HPI 背景、手術日期、跌倒史等）。",
         CLINICAL_COMMON_SENSE_PROMPT_RULES,
         "你只可根據 <CURRENT_PATIENT_FACTS_ONLY> 與 <CURRENT_PATIENT_NOTE_ONLY> 區塊內今日病人的文字填寫欄位與 evidenceSnippet。<STYLE_EXAMPLES_NEVER_COPY_FACTS> 區塊（如有）屬於其他歷史病人，只示範英文臨床短句格式與縮寫風格；絕對不可把 <STYLE_EXAMPLES_NEVER_COPY_FACTS> 內的居住情況（Live...）、PMHx、HPI、跌倒史、EMS/MFAC/Power 分數、助行器或任何事實抄到今日這位病人！每次診症都是全新獨立評估。",
         "evidenceSnippet 必須是 <CURRENT_PATIENT_NOTE_ONLY> 遮罩後原文的連續片段，保持原文語言，絕對不可引用歷史範本文字。",
@@ -167,7 +171,10 @@ export async function draftProgress(input: {
   }
 
   const guardedFields = stripUngroundedPoorBalanceForOutdoorWalker(mappedFields, source);
-  const resolvedFields = applyAutoEmsToDraftFields(applyClinicalCommonSense(guardedFields), source);
+  const resolvedFields = applyAutoVitalSignToDraftFields(
+    applyAutoEmsToDraftFields(applyClinicalCommonSense(guardedFields), source),
+    source,
+  );
   for (const rf of resolvedFields) {
     const df = rf as DraftField;
     if (!df.suggestedOptions) {
@@ -250,9 +257,7 @@ export function buildIsolatedDraftUserPrompt(params: {
     `禁忌：${facts.contraindications}`,
     "</CURRENT_PATIENT_FACTS_ONLY>",
     "",
-    "<CURRENT_PATIENT_NOTE_ONLY>",
-    maskedNote || "（空白）",
-    "</CURRENT_PATIENT_NOTE_ONLY>",
+    formatPrioritizedNoteForPrompt(maskedNote),
   ];
   if (examplesXml) {
     parts.push("", examplesXml);
@@ -319,10 +324,12 @@ function stripUngroundedPoorBalanceForOutdoorWalker(fields: DraftField[], rawNot
   if (/\b(?:frame|rollator|zimmer|quad|quadripod|sba|supervis|cga|assist|mild\s*a|mod\s*a|max\s*a)\b/i.test(indoor)) {
     return fields;
   }
-  // Preserve explicit balance findings if raw consult note mentions balance, unsteadiness, falls, or holding support
+  // Preserve explicit balance findings if the latest clinician update mentions balance, unsteadiness, falls, or holding support
+  // (ignore stale ward-level frame/fall mentions in an earlier copied medical record when a later update explicitly describes independent outdoor walking)
+  const recencyText = splitNoteByRecency(rawNote).latestUpdate || rawNote;
   const noteMentionsBalanceDeficit =
     /\b(?:balance|poor|fair|unsteady|unstable|sway\w*|fall\w*|frame|rollator|zimmer|quad|quadripod)\b|平衡|企唔穩|站立不穩|唔穩|不穩|搖晃|跌|助行架|四腳叉|扶住企/i.test(
-      rawNote,
+      recencyText,
     );
   if (noteMentionsBalanceDeficit) {
     return fields;

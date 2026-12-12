@@ -219,12 +219,15 @@ const LABEL_PRESETS: Array<{ match: (norm: string, prevBalance?: string) => bool
     },
   },
   {
-    match: (n) => n === "vitals" || n === "bp" || n === "spo2",
+    match: (n) =>
+      n === "vital sign" || n === "vital signs" || n === "vitals" || n === "bp" || n === "spo2",
     preset: {
       options: [
-        "BP stable, SpO2 98% RA",
-        "BP 125/75, HR 76/min, SpO2 98%",
-        "Afebrile, vitals stable",
+        "stable",
+        "BP: 120/80 P72",
+        "SpO2 98% on RA",
+        "SpO2 95% on LTO2",
+        "BP: 120/80 P72, SpO2 98% on RA",
       ],
     },
   },

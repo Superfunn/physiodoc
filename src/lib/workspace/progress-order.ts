@@ -10,7 +10,9 @@ export function getProgressFieldMeta(label: string): ProgressFieldMeta {
   if (norm === "hpi") return { rank: 30 };
   if (norm === "premobid" || norm === "premorbid") return { rank: 40 };
   if (norm === "近半年跌倒" || norm.startsWith("hx of fall")) return { rank: 50 };
-  if (norm === "vitals" || norm === "bp" || norm === "spo2") return { rank: 60 };
+  if (norm === "vital sign" || norm === "vital signs" || norm === "vitals" || norm === "bp" || norm === "spo2") {
+    return { rank: 60 };
+  }
   if (norm === "c/o" || norm.includes("complaint")) return { rank: 70 };
   if (norm === "pain" || norm.startsWith("pain ")) return { rank: 75 };
   if (norm === "rom" || norm === "arom" || norm === "prom") return { rank: 80 };
