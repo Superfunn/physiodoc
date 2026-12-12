@@ -46,11 +46,32 @@ export type XaiChatCompletionConfig = {
   maxRetries?: number;
   baseBackoffMs?: number;
   taskLabel?: string;
+  signal?: AbortSignal;
 };
 
-function sleep(ms: number): Promise<void> {
+export function createAbortError(message = "請求已取消"): Error {
+  if (typeof DOMException !== "undefined") {
+    return new DOMException(message, "AbortError");
+  }
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
   if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function parseRetryAfterMs(headerValue: string | null): number | null {
@@ -108,6 +129,7 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
     maxRetries = 2,
     baseBackoffMs = 600,
     taskLabel = "AI 生成",
+    signal,
   } = config;
   const safeEndpoint = assertHttpsOrLocalUrl(endpoint, "AI 伺服器");
 
@@ -115,7 +137,12 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
   let transientAttempt = 0;
 
   while (true) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort(createAbortError());
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(new Error(`${taskLabel}連線逾時`)), timeoutMs);
 
     let response: Response;
@@ -131,10 +158,14 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
       });
     } catch (error) {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onExternalAbort);
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (isAbortOrTimeoutError(error) && transientAttempt < maxRetries) {
         const delay = baseBackoffMs * Math.pow(2, transientAttempt);
         transientAttempt += 1;
-        await sleep(delay);
+        await sleep(delay, signal);
         continue;
       }
       if (isAbortOrTimeoutError(error)) {
@@ -148,15 +179,24 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
       text = await response.text();
     } catch (error) {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onExternalAbort);
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (isAbortOrTimeoutError(error) && transientAttempt < maxRetries) {
         const delay = baseBackoffMs * Math.pow(2, transientAttempt);
         transientAttempt += 1;
-        await sleep(delay);
+        await sleep(delay, signal);
         continue;
       }
       throw new Error(`讀取模型${taskLabel}回應逾時`);
     }
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onExternalAbort);
+
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
 
     if (!response.ok) {
       if (includeReasoning && shouldRetryWithoutReasoning(text)) {
@@ -167,7 +207,7 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
         const retryHeaderMs = parseRetryAfterMs(response.headers?.get?.("retry-after") ?? null);
         const delay = retryHeaderMs ?? baseBackoffMs * Math.pow(2, transientAttempt);
         transientAttempt += 1;
-        await sleep(delay);
+        await sleep(delay, signal);
         continue;
       }
       throw new Error(`模型沒有完成${taskLabel}（HTTP ${response.status}）`);
@@ -179,7 +219,7 @@ export async function completeXaiChatJson(config: XaiChatCompletionConfig): Prom
       if (transientAttempt < maxRetries) {
         const delay = baseBackoffMs * Math.pow(2, transientAttempt);
         transientAttempt += 1;
-        await sleep(delay);
+        await sleep(delay, signal);
         continue;
       }
       throw new Error("模型回傳是空的");

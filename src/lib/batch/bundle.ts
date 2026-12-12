@@ -4,12 +4,27 @@ import { formatLivingSituation } from "@/lib/docx/progress-core";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { detectPendingPlaceholders } from "@/lib/workspace/progress-options";
 import { sortProgressFields } from "@/lib/workspace/progress-order";
-import { caseDisplayTitle, type CaseSession } from "@/lib/batch/state";
+import {
+  caseDisplayTitle,
+  cloneCaseSessionSnapshot,
+  type CaseSession,
+} from "@/lib/batch/state";
 import { runWithConcurrency } from "@/lib/batch/runner";
 
 export type CaseExportBinary = {
   filename: string;
   bytes: Uint8Array;
+};
+
+export type CrossPatientLeakFinding = {
+  caseId: string;
+  caseTitle: string;
+  otherCaseId: string;
+  otherCaseTitle: string;
+  leakedToken: string;
+  tokenKind: "name" | "caseNumber";
+  location: string;
+  message: string;
 };
 
 export type BatchValidationIssue = {
@@ -18,6 +33,7 @@ export type BatchValidationIssue = {
   unresolvedPlaceholders: string[];
   emptyCase: boolean;
   missingEms?: boolean;
+  crossPatientLeaks?: string[];
 };
 
 export type BatchZipBundleResult = {
@@ -317,8 +333,205 @@ export function buildCaseIcsText(session: CaseSession): string | null {
   return `${lines.join("\r\n")}\r\n`;
 }
 
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsIdentityToken(
+  haystack: string,
+  token: string,
+  kind: "name" | "caseNumber",
+): boolean {
+  if (!haystack || !token) return false;
+  if (kind === "caseNumber") {
+    // Match case-insensitively on alphanumeric boundaries so "1234" doesn't match inside "912345"
+    const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(token)}(?![A-Za-z0-9])`, "i");
+    return re.test(haystack);
+  }
+  const hasCjk = /[\u4e00-\u9fff]/.test(token);
+  if (hasCjk) {
+    return haystack.includes(token);
+  }
+  // Latin name: require word boundaries; for short 3-letter English tokens require exact case to avoid "may"
+  const flags = token.length <= 3 ? "" : "i";
+  const re = new RegExp(`\\b${escapeRegExp(token)}\\b`, flags);
+  return re.test(haystack);
+}
+
+type PeerIdentityNeedles = {
+  caseId: string;
+  caseTitle: string;
+  cleanName: string;
+  caseNumber: string;
+};
+
+function extractPeerNeedles(cases: ReadonlyArray<CaseSession>): PeerIdentityNeedles[] {
+  return cases.map((session, idx) => {
+    const cleanName = sanitizePatientNameOnly(session.facts.name).replace(/\s+/g, " ").trim();
+    const validName =
+      (/[\u4e00-\u9fff]/.test(cleanName) && cleanName.length >= 2) ||
+      (!/[\u4e00-\u9fff]/.test(cleanName) && cleanName.length >= 3)
+        ? cleanName
+        : "";
+    const rawCaseNo = session.facts.caseNumber.trim();
+    const validCaseNo = rawCaseNo.length >= 4 ? rawCaseNo : "";
+    return {
+      caseId: session.id,
+      caseTitle: caseDisplayTitle(session, idx),
+      cleanName: validName,
+      caseNumber: validCaseNo,
+    };
+  });
+}
+
+/**
+ * Scans a batch of parallel CaseSessions to detect if any patient's drafted fields,
+ * evidence snippets, exercise sheet items/remarks, or facts accidentally contain
+ * another queued patient's name or case number.
+ */
+export function detectCrossPatientLeaks(
+  cases: ReadonlyArray<CaseSession>,
+): CrossPatientLeakFinding[] {
+  if (cases.length < 2) return [];
+  const peers = extractPeerNeedles(cases);
+  const findings: CrossPatientLeakFinding[] = [];
+  const seenKeys = new Set<string>();
+
+  cases.forEach((session, idx) => {
+    const own = peers[idx]!;
+    const surfaces: Array<{ location: string; text: string }> = [];
+
+    for (const field of session.fields) {
+      if (field.content.trim()) {
+        surfaces.push({ location: `欄位「${field.label}」`, text: field.content });
+      }
+      if (field.evidenceSnippet?.trim()) {
+        surfaces.push({ location: `欄位「${field.label}」原文依據`, text: field.evidenceSnippet });
+      }
+    }
+    if (session.exerciseRemark?.trim()) {
+      surfaces.push({ location: "運動紙注意事項", text: session.exerciseRemark });
+    }
+    for (const [itemIdx, item] of (session.exercisePlan?.items ?? []).entries()) {
+      const combined = [item.name, item.dose, item.description ?? ""].filter(Boolean).join(" ");
+      if (combined.trim()) {
+        surfaces.push({ location: `運動項目 #${itemIdx + 1}`, text: combined });
+      }
+    }
+    if (session.facts.diagnosis.trim()) {
+      surfaces.push({ location: "主要診斷", text: session.facts.diagnosis });
+    }
+    if (session.facts.contraindications.trim()) {
+      surfaces.push({ location: "禁忌／紅旗", text: session.facts.contraindications });
+    }
+
+    // Check expected DOCX filename stems for cross-contamination
+    const expectedStem = `${session.facts.caseNumber} ${sanitizePatientNameOnly(session.facts.name)}`.trim();
+    if (expectedStem) {
+      surfaces.push({ location: "匯出檔名標頭", text: expectedStem });
+    }
+
+    for (let j = 0; j < peers.length; j += 1) {
+      if (j === idx) continue;
+      const other = peers[j]!;
+      if (other.caseId === own.caseId) continue;
+
+      const checkCaseNo =
+        Boolean(other.caseNumber) &&
+        other.caseNumber.toUpperCase() !== own.caseNumber.toUpperCase();
+      const checkName =
+        Boolean(other.cleanName) &&
+        other.cleanName.toLowerCase() !== own.cleanName.toLowerCase();
+
+      if (!checkCaseNo && !checkName) continue;
+
+      for (const surface of surfaces) {
+        if (checkCaseNo && containsIdentityToken(surface.text, other.caseNumber, "caseNumber")) {
+          const dedupeKey = `${own.caseId}|${other.caseId}|caseNumber|${surface.location}`;
+          if (!seenKeys.has(dedupeKey)) {
+            seenKeys.add(dedupeKey);
+            findings.push({
+              caseId: own.caseId,
+              caseTitle: own.caseTitle,
+              otherCaseId: other.caseId,
+              otherCaseTitle: other.caseTitle,
+              leakedToken: other.caseNumber,
+              tokenKind: "caseNumber",
+              location: surface.location,
+              message: `${surface.location}疑似混入另一位個案（${other.caseTitle}）的編號「${other.caseNumber}」`,
+            });
+          }
+        }
+        if (checkName && containsIdentityToken(surface.text, other.cleanName, "name")) {
+          const dedupeKey = `${own.caseId}|${other.caseId}|name|${surface.location}`;
+          if (!seenKeys.has(dedupeKey)) {
+            seenKeys.add(dedupeKey);
+            findings.push({
+              caseId: own.caseId,
+              caseTitle: own.caseTitle,
+              otherCaseId: other.caseId,
+              otherCaseTitle: other.caseTitle,
+              leakedToken: other.cleanName,
+              tokenKind: "name",
+              location: surface.location,
+              message: `${surface.location}疑似混入另一位個案（${other.caseTitle}）的姓名「${other.cleanName}」`,
+            });
+          }
+        }
+      }
+    }
+  });
+
+  return findings;
+}
+
+export function detectFilenameCrossPatientLeaks(params: {
+  ownerIndex: number;
+  filenames: ReadonlyArray<string>;
+  cases: ReadonlyArray<CaseSession>;
+}): string[] {
+  const { ownerIndex, filenames, cases } = params;
+  if (cases.length < 2 || filenames.length === 0) return [];
+  const peers = extractPeerNeedles(cases);
+  const own = peers[ownerIndex];
+  if (!own) return [];
+
+  const messages: string[] = [];
+  for (const filename of filenames) {
+    for (let j = 0; j < peers.length; j += 1) {
+      if (j === ownerIndex) continue;
+      const other = peers[j]!;
+      if (other.caseId === own.caseId) continue;
+
+      if (
+        other.caseNumber &&
+        other.caseNumber.toUpperCase() !== own.caseNumber.toUpperCase() &&
+        containsIdentityToken(filename, other.caseNumber, "caseNumber")
+      ) {
+        messages.push(`檔名「${filename}」混入另一位個案（${other.caseTitle}）的編號「${other.caseNumber}」`);
+      }
+      if (
+        other.cleanName &&
+        other.cleanName.toLowerCase() !== own.cleanName.toLowerCase() &&
+        containsIdentityToken(filename, other.cleanName, "name")
+      ) {
+        messages.push(`檔名「${filename}」混入另一位個案（${other.caseTitle}）的姓名「${other.cleanName}」`);
+      }
+    }
+  }
+  return messages;
+}
+
 export function validateBatchCasesBeforeExport(cases: ReadonlyArray<CaseSession>): BatchValidationIssue[] {
   const issues: BatchValidationIssue[] = [];
+  const leaks = detectCrossPatientLeaks(cases);
+  const leaksByCaseId = new Map<string, string[]>();
+  for (const finding of leaks) {
+    const bucket = leaksByCaseId.get(finding.caseId) ?? [];
+    bucket.push(finding.message);
+    leaksByCaseId.set(finding.caseId, bucket);
+  }
+
   cases.forEach((session, idx) => {
     const directBedFilled = Boolean(
       session.fields.find((f) => f.label.trim().toLowerCase() === "bed mobility")?.content.trim(),
@@ -338,13 +551,15 @@ export function validateBatchCasesBeforeExport(cases: ReadonlyArray<CaseSession>
     const hasAnyContent = activeFields.some((f) => Boolean(f.content.trim()));
     const emsField = activeFields.find((f) => f.label.trim().toLowerCase() === "ems");
     const missingEms = Boolean(hasAnyContent && emsField && !emsField.content.trim());
-    if (placeholders.length > 0 || !hasAnyContent || missingEms) {
+    const caseLeaks = leaksByCaseId.get(session.id) ?? [];
+    if (placeholders.length > 0 || !hasAnyContent || missingEms || caseLeaks.length > 0) {
       issues.push({
         caseId: session.id,
         caseTitle: caseDisplayTitle(session, idx),
         unresolvedPlaceholders: placeholders,
         emptyCase: !hasAnyContent,
         ...(missingEms ? { missingEms: true } : {}),
+        ...(caseLeaks.length > 0 ? { crossPatientLeaks: caseLeaks } : {}),
       });
     }
   });
@@ -424,24 +639,38 @@ export async function bundleBatchProductsZip(params: {
   premorbidSpelling?: string;
   staffSignature?: string;
   acknowledgeConflicts?: boolean;
+  allowCrossPatientLeaks?: boolean;
   concurrency?: number;
   fetchImpl?: typeof fetch;
   exportCaseImpl?: (body: ExportCasePayload) => Promise<ExportCaseResponse>;
 }): Promise<BatchZipBundleResult> {
   const {
-    cases,
+    cases: rawCases,
     isoDate,
     premorbidSpelling,
     staffSignature,
     acknowledgeConflicts = true,
+    allowCrossPatientLeaks = false,
     concurrency = 4,
     fetchImpl = fetch,
     exportCaseImpl,
   } = params;
 
+  // Deep-clone every case snapshot upfront so 4 parallel export workers share zero references
+  const cases = rawCases.map((session) => cloneCaseSessionSnapshot(session));
+
   const zip = new PizZip();
   const exportedCaseIds: string[] = [];
   const errors: Array<{ caseId: string; caseTitle: string; error: string }> = [];
+
+  const preExportLeaksByCaseId = new Map<string, string[]>();
+  if (!allowCrossPatientLeaks) {
+    for (const leak of detectCrossPatientLeaks(cases)) {
+      const bucket = preExportLeaksByCaseId.get(leak.caseId) ?? [];
+      bucket.push(leak.message);
+      preExportLeaksByCaseId.set(leak.caseId, bucket);
+    }
+  }
 
   const combinedNotesText = buildCombinedProgressNotesText(cases, {
     premorbidSpelling,
@@ -455,6 +684,10 @@ export async function bundleBatchProductsZip(params: {
   };
 
   const settled = await runWithConcurrency(cases, concurrency, async (session, index): Promise<PerCaseFetched> => {
+    const preLeaks = preExportLeaksByCaseId.get(session.id);
+    if (preLeaks && preLeaks.length > 0) {
+      throw new Error(`防串味攔截：${preLeaks.join("；")}`);
+    }
     const hbtRefused = isHbtRefused({
       note: session.note,
       title: session.titleRaw,
@@ -531,6 +764,17 @@ export async function bundleBatchProductsZip(params: {
         filename: f.filename,
         bytes: decodeBase64ToBytes(f.base64),
       }));
+
+    if (!allowCrossPatientLeaks) {
+      const filenameLeaks = detectFilenameCrossPatientLeaks({
+        ownerIndex: index,
+        filenames: files.map((f) => f.filename),
+        cases,
+      });
+      if (filenameLeaks.length > 0) {
+        throw new Error(`防串味攔截：${filenameLeaks.join("；")}`);
+      }
+    }
 
     return {
       session,

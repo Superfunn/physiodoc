@@ -58,10 +58,14 @@ export async function POST(request: Request) {
       pairs: catalog?.pairs,
       doses: catalog?.doses,
       similarExercises: similar,
+      signal: request.signal,
     });
     if (planned.offline) return Response.json({ offline: true, items: [] });
     return Response.json({ items: planned.items });
   } catch (error) {
+    if (request.signal.aborted) {
+      return Response.json({ error: "請求已取消" }, { status: 499 });
+    }
     const message = error instanceof Error ? error.message : "運動紙調整失敗";
     const classified = classifyOfficeError(error);
     await appendOfficeDiagnosticLog({

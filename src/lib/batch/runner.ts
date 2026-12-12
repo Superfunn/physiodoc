@@ -5,7 +5,14 @@ import { summariseMask } from "@/lib/workspace/mask-summary";
 import type { PastedField } from "@/lib/workspace/paste-progress";
 import { isRomFieldLabel, normalizeRomLabel } from "@/lib/workspace/progress-options";
 import { sortProgressFields } from "@/lib/workspace/progress-order";
-import type { CaseExercisePlan, CasePlanItem, CaseSession } from "@/lib/batch/state";
+import { createAbortError } from "@/lib/xai/request";
+import {
+  cloneCaseSessionSnapshot,
+  computeSessionPatientIdentityHash,
+  type CaseExercisePlan,
+  type CasePlanItem,
+  type CaseSession,
+} from "@/lib/batch/state";
 
 /**
  * Default simultaneous AI case workers.
@@ -19,10 +26,44 @@ const DEFAULT_DRAFT_REQUEST_TIMEOUT_MS = 180_000;
 const DEFAULT_PLAN_REQUEST_TIMEOUT_MS = 150_000;
 const TRANSIENT_CLIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
 
+let runTokenCounter = 0;
+
+export function mintCaseRunToken(caseId: string): string {
+  runTokenCounter += 1;
+  return `rt_${caseId}_${Date.now().toString(36)}_${runTokenCounter}`;
+}
+
+export function isCancelledAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!error) return false;
+  if (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") {
+    return true;
+  }
+  if (error instanceof Error && error.name === "AbortError") {
+    return true;
+  }
+  return false;
+}
+
+export type CaseRunExecutionGuard = {
+  caseId: string;
+  runToken: string;
+  patientIdentityHash: string;
+  controller: AbortController;
+};
+
 export type BatchCaseStageUpdate =
-  | { caseId: string; stage: "queued" | "loading" | "drafting" | "planning"; message: string }
   | {
       caseId: string;
+      runToken: string;
+      patientIdentityHash: string;
+      stage: "queued" | "loading" | "drafting" | "planning";
+      message: string;
+    }
+  | {
+      caseId: string;
+      runToken: string;
+      patientIdentityHash: string;
       stage: "ready";
       message: string;
       fields: PastedField[];
@@ -32,6 +73,8 @@ export type BatchCaseStageUpdate =
     }
   | {
       caseId: string;
+      runToken: string;
+      patientIdentityHash: string;
       stage: "error";
       message: string;
       fields?: PastedField[];
@@ -48,6 +91,9 @@ export type BatchProgressSnapshot = {
 export type BatchSingleCaseOutcome = {
   succeeded: boolean;
   offlineFallback: boolean;
+  cancelled?: boolean;
+  runToken: string;
+  patientIdentityHash: string;
 };
 
 export async function runWithConcurrency<T, R>(
@@ -115,20 +161,45 @@ export function buildClipboardPromptForCases(
   return `${header}\n\n${sections.join("\n\n---\n\n")}`;
 }
 
-function sleep(ms: number): Promise<void> {
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
   if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-function isAbortError(error: unknown): boolean {
+function isTimeoutOrAbortError(error: unknown): boolean {
   if (!error) return false;
-  if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) {
-    return true;
+  if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+    if (error.name === "AbortError" || error.name === "TimeoutError") return true;
   }
   if (error instanceof Error) {
     return /aborted|timeout|timed out/i.test(`${error.name} ${error.message}`);
   }
   return false;
+}
+
+function cloneFieldsList(fields: ReadonlyArray<PastedField>): PastedField[] {
+  return fields.map((field) => ({
+    ...field,
+    ...(field.suggestedOptions ? { suggestedOptions: [...field.suggestedOptions] } : {}),
+  }));
+}
+
+function cloneExercisePlan(plan: CaseExercisePlan): CaseExercisePlan {
+  return {
+    fileName: plan.fileName,
+    items: plan.items.map((item) => ({ ...item })),
+  };
 }
 
 async function fetchJsonWithRetry<T>(params: {
@@ -139,11 +210,17 @@ async function fetchJsonWithRetry<T>(params: {
   maxRetries: number;
   retryDelayMs: number;
   fallbackLabel: string;
+  signal?: AbortSignal;
 }): Promise<{ ok: boolean; status: number; payload: T }> {
-  const { url, body, fetchImpl, timeoutMs, maxRetries, retryDelayMs, fallbackLabel } = params;
+  const { url, body, fetchImpl, timeoutMs, maxRetries, retryDelayMs, fallbackLabel, signal } = params;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort(createAbortError());
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(new Error(`${fallbackLabel}連線逾時`)), timeoutMs);
 
     try {
@@ -155,20 +232,29 @@ async function fetchJsonWithRetry<T>(params: {
       });
       const payload = (await response.json()) as T;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onExternalAbort);
+
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
 
       if (!response.ok && TRANSIENT_CLIENT_STATUSES.has(response.status) && attempt < maxRetries) {
-        await sleep(retryDelayMs * Math.pow(2, attempt));
+        await sleep(retryDelayMs * Math.pow(2, attempt), signal);
         continue;
       }
 
       return { ok: response.ok, status: response.status, payload };
     } catch (error) {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onExternalAbort);
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (attempt < maxRetries) {
-        await sleep(retryDelayMs * Math.pow(2, attempt));
+        await sleep(retryDelayMs * Math.pow(2, attempt), signal);
         continue;
       }
-      if (isAbortError(error)) {
+      if (isTimeoutOrAbortError(error)) {
         throw new Error(`${fallbackLabel}連線逾時，請按重試`);
       }
       throw error;
@@ -178,22 +264,31 @@ async function fetchJsonWithRetry<T>(params: {
   throw new Error(`${fallbackLabel}失敗`);
 }
 
-export type BatchDraftFn = (body: {
-  facts: CaseSession["facts"];
-  note: string;
-  labels: string[];
-}) => Promise<{ offline?: boolean; fields?: PastedField[]; error?: string }>;
+export type BatchDraftFn = (
+  body: {
+    facts: CaseSession["facts"];
+    note: string;
+    labels: string[];
+  },
+  options?: { signal?: AbortSignal },
+) => Promise<{ offline?: boolean; fields?: PastedField[]; error?: string }>;
 
-export type BatchExercisePlanFn = (body: {
-  facts: CaseSession["facts"];
-  title: string;
-  note: string;
-  progressText: string;
-}) => Promise<{ offline?: boolean; skippedReason?: string; items?: CasePlanItem[]; error?: string }>;
+export type BatchExercisePlanFn = (
+  body: {
+    facts: CaseSession["facts"];
+    title: string;
+    note: string;
+    progressText: string;
+  },
+  options?: { signal?: AbortSignal },
+) => Promise<{ offline?: boolean; skippedReason?: string; items?: CasePlanItem[]; error?: string }>;
 
 export async function processSingleBatchCase(params: {
   session: CaseSession;
   labels: ReadonlyArray<string>;
+  runToken?: string;
+  patientIdentityHash?: string;
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   draftImpl?: BatchDraftFn;
   exercisePlanImpl?: BatchExercisePlanFn;
@@ -202,9 +297,11 @@ export async function processSingleBatchCase(params: {
   retryDelayMs?: number;
   onCaseUpdate?: (update: BatchCaseStageUpdate) => void;
 }): Promise<BatchSingleCaseOutcome> {
+  // Deep-clone immediately so parallel workers share ZERO object/array references
+  const isolatedSession = cloneCaseSessionSnapshot(params.session);
   const {
-    session,
     labels,
+    signal,
     fetchImpl = fetch,
     draftImpl,
     exercisePlanImpl,
@@ -214,32 +311,56 @@ export async function processSingleBatchCase(params: {
     onCaseUpdate,
   } = params;
 
-  onCaseUpdate?.({
-    caseId: session.id,
+  const runToken = params.runToken ?? mintCaseRunToken(isolatedSession.id);
+  const patientIdentityHash =
+    params.patientIdentityHash ?? computeSessionPatientIdentityHash(isolatedSession);
+
+  if (signal?.aborted) {
+    return {
+      succeeded: false,
+      offlineFallback: false,
+      cancelled: true,
+      runToken,
+      patientIdentityHash,
+    };
+  }
+
+  const emitUpdate = (update: BatchCaseStageUpdate) => {
+    if (signal?.aborted) return;
+    onCaseUpdate?.(update);
+  };
+
+  emitUpdate({
+    caseId: isolatedSession.id,
+    runToken,
+    patientIdentityHash,
     stage: "drafting",
     message: "AI 生成 Progress 初稿中…",
   });
 
   const preSkipExercise = isHbtRefused({
-    note: session.note,
-    title: session.titleRaw,
-    fields: session.fields,
+    note: isolatedSession.note,
+    title: isolatedSession.titleRaw,
+    fields: isolatedSession.fields,
   });
 
   let draftedFields: PastedField[] =
-    session.fields.length > 0
-      ? session.fields
+    isolatedSession.fields.length > 0
+      ? cloneFieldsList(isolatedSession.fields)
       : labels.map((label) => ({ label, content: "", evidenceSnippet: "" }));
 
   try {
     let ok = true;
     let draftPayload: { offline?: boolean; fields?: PastedField[]; error?: string };
     if (draftImpl) {
-      draftPayload = await draftImpl({
-        facts: session.facts,
-        note: session.note,
-        labels: [...labels],
-      });
+      draftPayload = await draftImpl(
+        {
+          facts: { ...isolatedSession.facts },
+          note: isolatedSession.note,
+          labels: [...labels],
+        },
+        { signal },
+      );
     } else {
       const res = await fetchJsonWithRetry<{
         offline?: boolean;
@@ -248,8 +369,8 @@ export async function processSingleBatchCase(params: {
       }>({
         url: "/api/draft",
         body: {
-          facts: session.facts,
-          note: session.note,
+          facts: { ...isolatedSession.facts },
+          note: isolatedSession.note,
           labels: [...labels],
         },
         fetchImpl,
@@ -257,9 +378,20 @@ export async function processSingleBatchCase(params: {
         maxRetries: maxClientRetries,
         retryDelayMs,
         fallbackLabel: "Progress 草稿",
+        signal,
       });
       ok = res.ok;
       draftPayload = res.payload;
+    }
+
+    if (signal?.aborted) {
+      return {
+        succeeded: false,
+        offlineFallback: false,
+        cancelled: true,
+        runToken,
+        patientIdentityHash,
+      };
     }
 
     if (!ok || draftPayload.error) {
@@ -267,76 +399,109 @@ export async function processSingleBatchCase(params: {
     }
 
     if (draftPayload.offline) {
-      onCaseUpdate?.({
-        caseId: session.id,
+      emitUpdate({
+        caseId: isolatedSession.id,
+        runToken,
+        patientIdentityHash,
         stage: "ready",
         message: "離線模式（已複製／可手動填寫）",
-        fields: draftedFields,
-        exercisePlan: session.exercisePlan ?? { fileName: "assembled", items: [] },
+        fields: cloneFieldsList(draftedFields),
+        exercisePlan: cloneExercisePlan(
+          isolatedSession.exercisePlan ?? { fileName: "assembled", items: [] },
+        ),
         hbtRefused: preSkipExercise,
         offline: true,
       });
-      return { succeeded: true, offlineFallback: true };
+      return {
+        succeeded: true,
+        offlineFallback: true,
+        runToken,
+        patientIdentityHash,
+      };
     }
 
     if (draftPayload.fields) {
-      const existingRomField = session.fields.find((f) => isRomFieldLabel(f.label));
+      const existingRomField = isolatedSession.fields.find((f) => isRomFieldLabel(f.label));
       const preferredRomLabel = existingRomField ? normalizeRomLabel(existingRomField.label) : "ROM";
       const withPreferredRom = draftPayload.fields.map((item) =>
         isRomFieldLabel(item.label) && preferredRomLabel !== "ROM"
           ? { ...item, label: preferredRomLabel }
-          : item,
+          : { ...item },
       );
-      const expectsEms = labels.some((l) => l.trim().toLowerCase() === "ems");
-      const expectsIndoor = labels.some((l) => l.trim().toLowerCase() === "indoor");
-      const hasEmsField = withPreferredRom.some((f) => f.label.trim().toLowerCase() === "ems");
-      const hasIndoorField = withPreferredRom.some((f) => f.label.trim().toLowerCase() === "indoor");
-      const hasOutdoorField = withPreferredRom.some((f) => f.label.trim().toLowerCase() === "outdoor");
-      const withRequiredSlots = [
-        ...withPreferredRom,
-        ...(expectsIndoor && hasOutdoorField && !hasIndoorField
-          ? [{ label: "Indoor", content: "", evidenceSnippet: "" }]
-          : []),
-        ...(expectsEms && !hasEmsField
-          ? [{ label: "EMS", content: "", evidenceSnippet: "" }]
-          : []),
-      ];
+      const existingNorms = new Set(withPreferredRom.map((f) => f.label.trim().toLowerCase()));
+      const hasAnyRomSlot = withPreferredRom.some((f) => isRomFieldLabel(f.label));
+      const missingStandardSlots = labels
+        .filter((label) => {
+          if (isRomFieldLabel(label) && hasAnyRomSlot) return false;
+          return !existingNorms.has(label.trim().toLowerCase());
+        })
+        .map((label) => ({
+          label: isRomFieldLabel(label) && preferredRomLabel !== "ROM" ? preferredRomLabel : label,
+          content: "",
+          evidenceSnippet: "",
+        }));
+      const withRequiredSlots = [...withPreferredRom, ...missingStandardSlots];
       draftedFields = applyAutoEmsToDraftFields(
         applyClinicalCommonSense(sortProgressFields(withRequiredSlots)),
-        session.note,
+        isolatedSession.note,
       );
     }
   } catch (error) {
-    onCaseUpdate?.({
-      caseId: session.id,
+    if (isCancelledAbortError(error, signal)) {
+      return {
+        succeeded: false,
+        offlineFallback: false,
+        cancelled: true,
+        runToken,
+        patientIdentityHash,
+      };
+    }
+    emitUpdate({
+      caseId: isolatedSession.id,
+      runToken,
+      patientIdentityHash,
       stage: "error",
       message: error instanceof Error ? error.message : "Progress 草稿失敗",
     });
-    return { succeeded: false, offlineFallback: false };
+    return {
+      succeeded: false,
+      offlineFallback: false,
+      runToken,
+      patientIdentityHash,
+    };
   }
 
   const postSkipExercise =
     preSkipExercise ||
     isHbtRefused({
-      note: session.note,
-      title: session.titleRaw,
+      note: isolatedSession.note,
+      title: isolatedSession.titleRaw,
       fields: draftedFields,
     });
 
   if (postSkipExercise) {
-    onCaseUpdate?.({
-      caseId: session.id,
+    emitUpdate({
+      caseId: isolatedSession.id,
+      runToken,
+      patientIdentityHash,
       stage: "ready",
       message: "已完成（HBT refused 略過運動圖）",
-      fields: draftedFields,
+      fields: cloneFieldsList(draftedFields),
       exercisePlan: { fileName: "assembled", items: [] },
       hbtRefused: true,
     });
-    return { succeeded: true, offlineFallback: false };
+    return {
+      succeeded: true,
+      offlineFallback: false,
+      runToken,
+      patientIdentityHash,
+    };
   }
 
-  onCaseUpdate?.({
-    caseId: session.id,
+  emitUpdate({
+    caseId: isolatedSession.id,
+    runToken,
+    patientIdentityHash,
     stage: "planning",
     message: "AI 組裝運動紙中…",
   });
@@ -354,12 +519,15 @@ export async function processSingleBatchCase(params: {
       error?: string;
     };
     if (exercisePlanImpl) {
-      planPayload = await exercisePlanImpl({
-        facts: session.facts,
-        title: session.titleRaw,
-        note: session.note,
-        progressText,
-      });
+      planPayload = await exercisePlanImpl(
+        {
+          facts: { ...isolatedSession.facts },
+          title: isolatedSession.titleRaw,
+          note: isolatedSession.note,
+          progressText,
+        },
+        { signal },
+      );
     } else {
       const res = await fetchJsonWithRetry<{
         offline?: boolean;
@@ -369,9 +537,9 @@ export async function processSingleBatchCase(params: {
       }>({
         url: "/api/exercise-plan",
         body: {
-          facts: session.facts,
-          title: session.titleRaw,
-          note: session.note,
+          facts: { ...isolatedSession.facts },
+          title: isolatedSession.titleRaw,
+          note: isolatedSession.note,
           progressText,
         },
         fetchImpl,
@@ -379,9 +547,20 @@ export async function processSingleBatchCase(params: {
         maxRetries: maxClientRetries,
         retryDelayMs,
         fallbackLabel: "運動紙組裝",
+        signal,
       });
       ok = res.ok;
       planPayload = res.payload;
+    }
+
+    if (signal?.aborted) {
+      return {
+        succeeded: false,
+        offlineFallback: false,
+        cancelled: true,
+        runToken,
+        patientIdentityHash,
+      };
     }
 
     if (!ok || planPayload.error) {
@@ -389,36 +568,62 @@ export async function processSingleBatchCase(params: {
     }
 
     const skippedHbt = planPayload.skippedReason === "hbt_refused";
-    const items = skippedHbt || planPayload.offline ? [] : (planPayload.items ?? []);
+    const items = skippedHbt || planPayload.offline ? [] : (planPayload.items ?? []).map((it) => ({ ...it }));
 
-    onCaseUpdate?.({
-      caseId: session.id,
+    emitUpdate({
+      caseId: isolatedSession.id,
+      runToken,
+      patientIdentityHash,
       stage: "ready",
       message: skippedHbt
         ? "已完成（HBT refused 略過運動圖）"
         : items.length > 0
           ? `已完成（${items.length} 項運動）`
           : "Progress 已完成（未自動揀運動）",
-      fields: draftedFields,
+      fields: cloneFieldsList(draftedFields),
       exercisePlan: { fileName: "assembled", items },
       hbtRefused: skippedHbt,
     });
-    return { succeeded: true, offlineFallback: Boolean(planPayload.offline) };
+    return {
+      succeeded: true,
+      offlineFallback: Boolean(planPayload.offline),
+      runToken,
+      patientIdentityHash,
+    };
   } catch (error) {
+    if (isCancelledAbortError(error, signal)) {
+      return {
+        succeeded: false,
+        offlineFallback: false,
+        cancelled: true,
+        runToken,
+        patientIdentityHash,
+      };
+    }
     // Preserve drafted Progress fields even if exercise-plan fails!
-    onCaseUpdate?.({
-      caseId: session.id,
+    emitUpdate({
+      caseId: isolatedSession.id,
+      runToken,
+      patientIdentityHash,
       stage: "error",
       message: error instanceof Error ? `Progress 已完成，但${error.message}` : "運動紙組裝失敗",
-      fields: draftedFields,
+      fields: cloneFieldsList(draftedFields),
       exercisePlan: { fileName: "assembled", items: [] },
     });
-    return { succeeded: false, offlineFallback: false };
+    return {
+      succeeded: false,
+      offlineFallback: false,
+      runToken,
+      patientIdentityHash,
+    };
   }
 }
 
 export type DynamicBatchQueueController = {
   enqueueCases: (newCases: ReadonlyArray<CaseSession>) => number;
+  cancelCase: (caseId: string) => boolean;
+  cancelAll: () => void;
+  getActiveGuard: (caseId: string) => CaseRunExecutionGuard | undefined;
   getProgress: () => BatchProgressSnapshot;
   waitForIdle: () => Promise<{
     total: number;
@@ -429,13 +634,17 @@ export type DynamicBatchQueueController = {
   isRunning: () => boolean;
 };
 
+type QueuedCaseEntry = {
+  session: CaseSession;
+  guard: CaseRunExecutionGuard;
+};
+
 /**
  * Dynamic concurrent queue runner that:
- * 1. Runs up to `concurrency` (default 4) cases simultaneously.
- * 2. Automatically starts case #5, #6, ... the instant ANY active worker finishes.
- * 3. Supports `enqueueCases(...)` while already running — newly checked/added cases
- *    immediately enter `queued` (or start right away if a worker slot is free) without
- *    stalling or requiring a second button click!
+ * 1. Runs up to `concurrency` (default 4) cases simultaneously with deep-cloned snapshots.
+ * 2. Issues a unique `runToken`, `patientIdentityHash`, and isolated `AbortController` per case run.
+ * 3. Supports `cancelCase(caseId)` / `cancelAll()` to immediately abort in-flight HTTP requests
+ *    and invalidate stale responses when a case is removed, reset, cleared, or retried.
  */
 export function createDynamicBatchRunner(params: {
   labels: ReadonlyArray<string>;
@@ -446,7 +655,8 @@ export function createDynamicBatchRunner(params: {
   requestTimeoutMs?: number;
   maxClientRetries?: number;
   retryDelayMs?: number;
-  resolveLatestCase?: (caseId: string, fallback: CaseSession) => CaseSession;
+  resolveLatestCase?: (caseId: string, fallback: CaseSession) => CaseSession | null | undefined;
+  onCaseRunIssued?: (guard: CaseRunExecutionGuard) => void;
   onCaseUpdate?: (update: BatchCaseStageUpdate) => void;
   onProgress?: (snapshot: BatchProgressSnapshot) => void;
 }): DynamicBatchQueueController {
@@ -460,13 +670,15 @@ export function createDynamicBatchRunner(params: {
     maxClientRetries = 1,
     retryDelayMs = 500,
     resolveLatestCase,
+    onCaseRunIssued,
     onCaseUpdate,
     onProgress,
   } = params;
 
   const maxWorkers = Math.max(1, concurrency);
-  const pendingQueue: CaseSession[] = [];
-  const queuedOrActiveIds = new Set<string>();
+  const pendingQueue: QueuedCaseEntry[] = [];
+  const activeGuards = new Map<string, CaseRunExecutionGuard>();
+  const settledTokens = new Set<string>();
 
   let total = 0;
   let completed = 0;
@@ -483,6 +695,29 @@ export function createDynamicBatchRunner(params: {
     onProgress?.({ total, completed, succeeded, failed });
   }
 
+  function settleRunToken(
+    runToken: string,
+    kind: "succeeded" | "failed" | "cancelled",
+  ): void {
+    if (settledTokens.has(runToken)) return;
+    settledTokens.add(runToken);
+    if (kind === "cancelled") {
+      total = Math.max(completed, total - 1);
+      return;
+    }
+    completed += 1;
+    if (kind === "succeeded") {
+      succeeded += 1;
+    } else {
+      failed += 1;
+    }
+  }
+
+  function isGuardStillCurrent(caseId: string, runToken: string): boolean {
+    const current = activeGuards.get(caseId);
+    return Boolean(current && current.runToken === runToken && !current.controller.signal.aborted);
+  }
+
   function resolveIdleIfDone(): void {
     if (activeWorkers === 0 && pendingQueue.length === 0) {
       const summary = { total, succeeded, failed, offlineFallback };
@@ -496,44 +731,84 @@ export function createDynamicBatchRunner(params: {
 
   async function workerLoop(): Promise<void> {
     while (pendingQueue.length > 0) {
-      const queuedSession = pendingQueue.shift();
-      if (!queuedSession) break;
+      const entry = pendingQueue.shift();
+      if (!entry) break;
 
-      const latestSession = resolveLatestCase
-        ? resolveLatestCase(queuedSession.id, queuedSession)
-        : queuedSession;
+      const { guard } = entry;
+      const caseId = guard.caseId;
+
+      if (!isGuardStillCurrent(caseId, guard.runToken)) {
+        settleRunToken(guard.runToken, "cancelled");
+        emitProgress();
+        continue;
+      }
+
+      const resolvedRaw = resolveLatestCase ? resolveLatestCase(caseId, entry.session) : entry.session;
+      if (!resolvedRaw) {
+        // Case was deleted/removed before worker started
+        guard.controller.abort(createAbortError("個案已移除"));
+        if (activeGuards.get(caseId)?.runToken === guard.runToken) {
+          activeGuards.delete(caseId);
+        }
+        settleRunToken(guard.runToken, "cancelled");
+        emitProgress();
+        continue;
+      }
+
+      const latestSnapshot = cloneCaseSessionSnapshot(resolvedRaw);
+      const latestIdentityHash = computeSessionPatientIdentityHash(latestSnapshot);
+      if (latestIdentityHash !== guard.patientIdentityHash) {
+        guard.patientIdentityHash = latestIdentityHash;
+        onCaseRunIssued?.({ ...guard });
+      }
 
       try {
         const outcome = await processSingleBatchCase({
-          session: latestSession,
+          session: latestSnapshot,
           labels,
+          runToken: guard.runToken,
+          patientIdentityHash: guard.patientIdentityHash,
+          signal: guard.controller.signal,
           fetchImpl,
           draftImpl,
           exercisePlanImpl,
           requestTimeoutMs,
           maxClientRetries,
           retryDelayMs,
-          onCaseUpdate,
+          onCaseUpdate: (update) => {
+            if (!isGuardStillCurrent(caseId, guard.runToken)) return;
+            onCaseUpdate?.(update);
+          },
         });
-        completed += 1;
-        if (outcome.succeeded) {
-          succeeded += 1;
+
+        if (outcome.cancelled || !isGuardStillCurrent(caseId, guard.runToken)) {
+          settleRunToken(guard.runToken, "cancelled");
         } else {
-          failed += 1;
-        }
-        if (outcome.offlineFallback) {
-          offlineFallback = true;
+          settleRunToken(guard.runToken, outcome.succeeded ? "succeeded" : "failed");
+          if (outcome.offlineFallback) {
+            offlineFallback = true;
+          }
         }
       } catch (error) {
-        completed += 1;
-        failed += 1;
-        onCaseUpdate?.({
-          caseId: latestSession.id,
-          stage: "error",
-          message: error instanceof Error ? error.message : "AI 處理失敗",
-        });
+        if (
+          isCancelledAbortError(error, guard.controller.signal) ||
+          !isGuardStillCurrent(caseId, guard.runToken)
+        ) {
+          settleRunToken(guard.runToken, "cancelled");
+        } else {
+          settleRunToken(guard.runToken, "failed");
+          onCaseUpdate?.({
+            caseId,
+            runToken: guard.runToken,
+            patientIdentityHash: guard.patientIdentityHash,
+            stage: "error",
+            message: error instanceof Error ? error.message : "AI 處理失敗",
+          });
+        }
       } finally {
-        queuedOrActiveIds.delete(queuedSession.id);
+        if (activeGuards.get(caseId)?.runToken === guard.runToken) {
+          activeGuards.delete(caseId);
+        }
         emitProgress();
       }
     }
@@ -554,16 +829,69 @@ export function createDynamicBatchRunner(params: {
     }
   }
 
+  function cancelCase(caseId: string): boolean {
+    const existing = activeGuards.get(caseId);
+    let cancelledAny = false;
+    for (let i = pendingQueue.length - 1; i >= 0; i -= 1) {
+      if (pendingQueue[i]!.guard.caseId === caseId) {
+        const [removed] = pendingQueue.splice(i, 1);
+        if (removed) {
+          removed.guard.controller.abort(createAbortError("個案已取消"));
+          settleRunToken(removed.guard.runToken, "cancelled");
+          cancelledAny = true;
+        }
+      }
+    }
+    if (existing) {
+      activeGuards.delete(caseId);
+      existing.controller.abort(createAbortError("個案已取消"));
+      settleRunToken(existing.runToken, "cancelled");
+      cancelledAny = true;
+    }
+    if (cancelledAny) {
+      emitProgress();
+      resolveIdleIfDone();
+    }
+    return cancelledAny;
+  }
+
+  function cancelAll(): void {
+    while (pendingQueue.length > 0) {
+      const removed = pendingQueue.shift();
+      if (removed) {
+        removed.guard.controller.abort(createAbortError("批量佇列已取消"));
+        settleRunToken(removed.guard.runToken, "cancelled");
+      }
+    }
+    for (const guard of activeGuards.values()) {
+      guard.controller.abort(createAbortError("批量佇列已取消"));
+      settleRunToken(guard.runToken, "cancelled");
+    }
+    activeGuards.clear();
+    emitProgress();
+    resolveIdleIfDone();
+  }
+
   function enqueueCases(newCases: ReadonlyArray<CaseSession>): number {
     let added = 0;
-    for (const session of newCases) {
-      if (queuedOrActiveIds.has(session.id)) continue;
-      queuedOrActiveIds.add(session.id);
-      pendingQueue.push(session);
+    for (const rawSession of newCases) {
+      if (activeGuards.has(rawSession.id)) continue;
+      const snapshot = cloneCaseSessionSnapshot(rawSession);
+      const guard: CaseRunExecutionGuard = {
+        caseId: snapshot.id,
+        runToken: mintCaseRunToken(snapshot.id),
+        patientIdentityHash: computeSessionPatientIdentityHash(snapshot),
+        controller: new AbortController(),
+      };
+      activeGuards.set(snapshot.id, guard);
+      onCaseRunIssued?.({ ...guard });
+      pendingQueue.push({ session: snapshot, guard });
       total += 1;
       added += 1;
       onCaseUpdate?.({
-        caseId: session.id,
+        caseId: snapshot.id,
+        runToken: guard.runToken,
+        patientIdentityHash: guard.patientIdentityHash,
         stage: "queued",
         message: "排隊等待 AI 處理…",
       });
@@ -577,6 +905,9 @@ export function createDynamicBatchRunner(params: {
 
   return {
     enqueueCases,
+    cancelCase,
+    cancelAll,
+    getActiveGuard: (caseId: string) => activeGuards.get(caseId),
     getProgress: () => ({ total, completed, succeeded, failed }),
     isRunning: () => activeWorkers > 0 || pendingQueue.length > 0,
     waitForIdle: () => {
@@ -600,7 +931,8 @@ export async function runBatchAiGeneration(params: {
   requestTimeoutMs?: number;
   maxClientRetries?: number;
   retryDelayMs?: number;
-  resolveLatestCase?: (caseId: string, fallback: CaseSession) => CaseSession;
+  resolveLatestCase?: (caseId: string, fallback: CaseSession) => CaseSession | null | undefined;
+  onCaseRunIssued?: (guard: CaseRunExecutionGuard) => void;
   onCaseUpdate?: (update: BatchCaseStageUpdate) => void;
   onProgress?: (snapshot: BatchProgressSnapshot) => void;
 }): Promise<{
@@ -623,6 +955,7 @@ export async function runBatchAiGeneration(params: {
     maxClientRetries: params.maxClientRetries,
     retryDelayMs: params.retryDelayMs,
     resolveLatestCase: params.resolveLatestCase,
+    onCaseRunIssued: params.onCaseRunIssued,
     onCaseUpdate: params.onCaseUpdate,
     onProgress: params.onProgress,
   });

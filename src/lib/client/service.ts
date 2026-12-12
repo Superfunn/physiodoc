@@ -38,6 +38,7 @@ import { planExerciseSheet, type ExerciseAdjustment } from "@/lib/workspace/exer
 import { exportCaseFiles, type ExportField } from "@/lib/workspace/export-case";
 import type { CaseFacts } from "@/lib/workspace/facts";
 import { isHbtRefused } from "@/lib/workspace/hbt";
+import { createAbortError } from "@/lib/xai/request";
 import { buildOrderedProgressLabels } from "@/lib/workspace/progress-labels";
 
 export type ClientStatusResponse = {
@@ -353,16 +354,23 @@ export async function fetchClientCalendar(isoDate: string): Promise<ClientCalend
   };
 }
 
-export async function requestClientDraft(input: {
-  facts: CaseFacts;
-  note: string;
-  labels: string[];
-}): Promise<ClientDraftResponse> {
+export async function requestClientDraft(
+  input: {
+    facts: CaseFacts;
+    note: string;
+    labels: string[];
+  },
+  options?: { signal?: AbortSignal },
+): Promise<ClientDraftResponse> {
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
   if (!isStaticMode()) {
     const response = await fetch("/api/draft", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
+      signal: options?.signal,
     });
     const payload = (await response.json()) as ClientDraftResponse;
     if (!response.ok || payload.error) {
@@ -375,30 +383,41 @@ export async function requestClientDraft(input: {
   const env = browserSettingsToEnv(settings);
   if (!env.xaiApiKey) return { offline: true };
   const skillMd = await loadStaticSkillMarkdown();
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
   const result = await draftProgress({
     facts: input.facts,
     note: input.note,
     labels: input.labels,
     examples: skillExampleLines(skillMd),
     env,
+    signal: options?.signal,
   });
   if (result.offline) return { offline: true };
   return { offline: false, fields: result.fields };
 }
 
-export async function requestClientExercisePlan(input: {
-  facts: CaseFacts;
-  title?: string;
-  note?: string;
-  mx?: string;
-  progressText?: string;
-  templateFile?: string;
-}): Promise<ClientExercisePlanResponse> {
+export async function requestClientExercisePlan(
+  input: {
+    facts: CaseFacts;
+    title?: string;
+    note?: string;
+    mx?: string;
+    progressText?: string;
+    templateFile?: string;
+  },
+  options?: { signal?: AbortSignal },
+): Promise<ClientExercisePlanResponse> {
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
   if (!isStaticMode()) {
     const response = await fetch("/api/exercise-plan", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
+      signal: options?.signal,
     });
     const payload = (await response.json()) as ClientExercisePlanResponse;
     if (!response.ok || payload.error) {
@@ -441,6 +460,9 @@ export async function requestClientExercisePlan(input: {
     }
   }
 
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
   const planned = await planExerciseSheet({
     facts: input.facts,
     title: input.title,
@@ -452,6 +474,7 @@ export async function requestClientExercisePlan(input: {
     pairs: catalog?.pairs,
     doses: catalog?.doses,
     env,
+    signal: options?.signal,
   });
   if (planned.offline) return { offline: true, items: [] };
   return { items: planned.items, skippedReason: planned.skippedReason };

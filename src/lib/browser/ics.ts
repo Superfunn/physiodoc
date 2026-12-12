@@ -196,6 +196,26 @@ function toCalendarListItem(occ: { uid: string; start: Date; title: string; desc
   };
 }
 
+function shortIcsFingerprint(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function allocateFallbackIcsUid(
+  isoDate: string,
+  startIso: string,
+  summary: string,
+  fallbackCounts: Map<string, number>,
+): string {
+  const fp = shortIcsFingerprint(`${isoDate}|${startIso}|${summary.trim()}`);
+  const count = (fallbackCounts.get(fp) ?? 0) + 1;
+  fallbackCounts.set(fp, count);
+  return count === 1 ? `ics-${isoDate}-${fp}` : `ics-${isoDate}-${fp}-${count}`;
+}
 /**
  * Browser-safe parser for uploaded `.ics` iCalendar files (and Google Tasks `.json` exports).
  * Returns parsed CalendarListItems for the requested Hong Kong `YYYY-MM-DD` date.
@@ -261,6 +281,7 @@ export function parseCalendarUploadForDate(rawText: string, isoDate: string): Ca
 
   const overrideKeys = new Set<string>();
   const matched: Array<{ uid: string; start: Date; title: string; description: string }> = [];
+  const fallbackCounts = new Map<string, number>();
 
   for (const ev of events) {
     if (!ev.recurrenceId) continue;
@@ -269,7 +290,7 @@ export function parseCalendarUploadForDate(rawText: string, isoDate: string): Ca
     if (ev.uid && rec) overrideKeys.add(`${ev.uid}::${toHkIsoDate(rec)}`);
     if (start && toHkIsoDate(start) === isoDate) {
       matched.push({
-        uid: ev.uid || `${isoDate}-${matched.length}`,
+        uid: ev.uid || allocateFallbackIcsUid(isoDate, start.toISOString(), ev.summary, fallbackCounts),
         start,
         title: ev.summary,
         description: ev.description,
@@ -288,7 +309,7 @@ export function parseCalendarUploadForDate(rawText: string, isoDate: string): Ca
       const occ = matchesRRuleOnDate(start, ev.rrule, isoDate);
       if (occ) {
         matched.push({
-          uid: ev.uid || `${isoDate}-${matched.length}`,
+          uid: ev.uid || allocateFallbackIcsUid(isoDate, occ.toISOString(), ev.summary, fallbackCounts),
           start: occ,
           title: ev.summary,
           description: ev.description,
@@ -299,7 +320,7 @@ export function parseCalendarUploadForDate(rawText: string, isoDate: string): Ca
 
     if (toHkIsoDate(start) === isoDate) {
       matched.push({
-        uid: ev.uid || `${isoDate}-${matched.length}`,
+        uid: ev.uid || allocateFallbackIcsUid(isoDate, start.toISOString(), ev.summary, fallbackCounts),
         start,
         title: ev.summary,
         description: ev.description,

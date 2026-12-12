@@ -64,6 +64,7 @@ export async function draftProgress(input: {
   similarCases?: PairedCase[];
   env?: EnvInput;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<{ offline: true } | { offline: false; fields: DraftField[] }> {
   const env = input.env ?? readEnv(process.env);
   if (!env.xaiApiKey) return { offline: true };
@@ -87,8 +88,8 @@ export async function draftProgress(input: {
         "EMS 欄位（滿分 20 分，格式如 18/20）：若原文已寫明 EMS 分數則照填（如 16/20）；否則必須嚴格按病人整體活動能力合算 7 項（徒手行出街 18–20/20、用 stick 行出街 17–18/20、室內獨立 stick/quad 14–16/20、室內獨立助行架 frame/rollator 10–11/20、SBA 監督行 7–9/20、需人扶行 ≤5/20），絕對不可受相似個案影響而對識得自己行出街的病人填低過 14/20！",
         "Mx 欄位：若會診說明有提及 HBT 堂數（例如 4 sessions、6 sessions、8 sessions、hbt 4 sessions）或拒絕 HBT（例如 refused hbt、hbt refused、唔要 HBT），必須按治療師慣用句式寫入 Mx（例如 For HBT 6 sessions 或 HBT refused），多於一項時以 `; ` 分隔（例如 Strengthening ex taught; Fall prevention education; For HBT 6 sessions）。若原文未提及 HBT 堂數或拒絕與否，切勿自行猜測堂數，留待治療師點選 MC。",
         CLINICAL_COMMON_SENSE_PROMPT_RULES,
-        "相似個案只示範寫法。不可把個案裡的事實寫到今日這位病人。每次診症都是新評估。",
-        "evidenceSnippet 必須是遮罩後原文的連續片段，保持原文語言。",
+        "你只可根據 <CURRENT_PATIENT_FACTS_ONLY> 與 <CURRENT_PATIENT_NOTE_ONLY> 區塊內今日病人的文字填寫欄位與 evidenceSnippet。<STYLE_EXAMPLES_NEVER_COPY_FACTS> 區塊（如有）屬於其他歷史病人，只示範英文臨床短句格式與縮寫風格；絕對不可把 <STYLE_EXAMPLES_NEVER_COPY_FACTS> 內的居住情況（Live...）、PMHx、HPI、跌倒史、EMS/MFAC/Power 分數、助行器或任何事實抄到今日這位病人！每次診症都是全新獨立評估。",
+        "evidenceSnippet 必須是 <CURRENT_PATIENT_NOTE_ONLY> 遮罩後原文的連續片段，保持原文語言，絕對不可引用歷史範本文字。",
         input.examples?.length ? `治療師常用句：${input.examples.join("；")}` : "",
       ]
         .filter(Boolean)
@@ -96,21 +97,15 @@ export async function draftProgress(input: {
     },
     {
       role: "user" as const,
-      content: [
-        `欄位：${input.labels.join("、")}`,
-        `診斷：${input.facts.diagnosis}`,
-        `手術日期：${input.facts.surgeryDate}`,
-        `患側：${input.facts.side}`,
-        `負重：${input.facts.weightBearing}`,
-        `協助：${input.facts.assistance}`,
-        `禁忌：${input.facts.contraindications}`,
-        "",
-        summary.masked,
-        retrievedExamples(retrieveSimilarCases(summary.masked, input.similarCases ?? [])),
-      ].join("\n"),
+      content: buildIsolatedDraftUserPrompt({
+        labels: input.labels,
+        facts: input.facts,
+        maskedNote: summary.masked,
+        similarCases: retrieveSimilarCases(summary.masked, input.similarCases ?? []),
+      }),
     },
   ];
-  const content = await completeJson(env, messages, reasoning, input.fetchImpl ?? fetch);
+  const content = await completeJson(env, messages, reasoning, input.fetchImpl ?? fetch, input.signal);
   const parsed = JSON.parse(content) as { fields?: DraftField[] };
   const byLabel = new Map<string, DraftField>();
   const byNorm = new Map<string, DraftField>();
@@ -193,6 +188,7 @@ async function completeJson(
   messages: Array<{ role: "system" | "user"; content: string }>,
   reasoning: ReasoningEffort | undefined,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<string> {
   const endpoint = `${env.xaiBaseUrl.replace(/\/$/, "")}/chat/completions`;
   return completeXaiChatJson({
@@ -209,19 +205,83 @@ async function completeJson(
     maxRetries: 2,
     baseBackoffMs: 600,
     taskLabel: "草稿",
+    signal,
   });
 }
 
-function retrievedExamples(cases: Array<{ consult: string; progress: Record<string, string> }>): string {
+export function sanitizeHistoricalExampleText(raw: string): string {
+  if (!raw) return "";
+  // Scrub case numbers (e.g. 26009999S, ICM123456) first so 8-digit prefixes aren't partially eaten by phone regexes
+  const preScrubbed = raw
+    .replace(/\b(?:ICM\s*)?\d{6,10}[A-Z]\b/gi, "[範例編號]")
+    .replace(/\bICM\s*\d{4,10}[A-Z]?\b/gi, "[範例編號]");
+  const masked = summariseMask(preScrubbed, { name: "" }).masked;
+  return masked
+    .replace(/\[病人(?:_\d+)?\]/g, "[範例病人]")
+    .replace(/\[稱謂(?:_\d+)?\]/g, "[範例稱謂]")
+    .replace(/\[照顧者(?:_\d+)?\]/g, "[範例照顧者]")
+    .replace(/\[地址\]/g, "[範例地址]")
+    .replace(/\[編號\]/g, "[範例編號]")
+    .replace(/\[電話\]/g, "[範例電話]")
+    .replace(/\[證件\]/g, "[範例證件]")
+    .replace(/\b(?:ICM\s*)?\d{6,10}[A-Z]?\b/gi, "[範例編號]")
+    .replace(/[\u4e00-\u9fff]{1,2}(?:婆婆|伯伯|姑娘|先生|太太)/g, "[範例稱謂]");
+}
+
+export function buildIsolatedDraftUserPrompt(params: {
+  labels: ReadonlyArray<string>;
+  facts: CaseFacts;
+  maskedNote: string;
+  similarCases: ReadonlyArray<{ consult: string; progress: Record<string, string> }>;
+}): string {
+  const { labels, facts, maskedNote, similarCases } = params;
+  const examplesXml = retrievedExamples(similarCases);
+  const parts = [
+    "<TARGET_FIELDS>",
+    `欄位：${labels.join("、")}`,
+    "</TARGET_FIELDS>",
+    "",
+    "<CURRENT_PATIENT_FACTS_ONLY>",
+    `診斷：${facts.diagnosis}`,
+    `手術日期：${facts.surgeryDate}`,
+    `患側：${facts.side}`,
+    `負重：${facts.weightBearing}`,
+    `協助：${facts.assistance}`,
+    `禁忌：${facts.contraindications}`,
+    "</CURRENT_PATIENT_FACTS_ONLY>",
+    "",
+    "<CURRENT_PATIENT_NOTE_ONLY>",
+    maskedNote || "（空白）",
+    "</CURRENT_PATIENT_NOTE_ONLY>",
+  ];
+  if (examplesXml) {
+    parts.push("", examplesXml);
+  }
+  return parts.join("\n");
+}
+
+function retrievedExamples(cases: ReadonlyArray<{ consult: string; progress: Record<string, string> }>): string {
   if (cases.length === 0) return "";
-  return cases
+  const rendered = cases
     .map((item, index) => {
+      const safeConsult = sanitizeHistoricalExampleText(item.consult);
       const fields = Object.entries(item.progress)
-        .map(([label, value]) => `${label}: ${value}`)
+        .map(([label, value]) => `${label}: ${sanitizeHistoricalExampleText(value)}`)
         .join("\n");
-      return `相似個案${index + 1}\n說明：${item.consult}\n${fields}`;
+      return [
+        `<STYLE_EXAMPLE index="${index + 1}">`,
+        `說明：${safeConsult}`,
+        fields,
+        `</STYLE_EXAMPLE>`,
+      ].join("\n");
     })
     .join("\n\n");
+
+  return [
+    `<STYLE_EXAMPLES_NEVER_COPY_FACTS warning="以下僅供參考英文短句格式與寫作風格，屬於其他歷史病人；嚴禁將此區塊內的居住情況、PMHx、HPI、跌倒史、分數、助行器或任何事實抄入今日病人！">`,
+    rendered,
+    `</STYLE_EXAMPLES_NEVER_COPY_FACTS>`,
+  ].join("\n");
 }
 
 function normalizeField(label: string, value: string): string {

@@ -23,8 +23,12 @@ export async function POST(request: Request) {
       labels: body.labels,
       examples: skillExampleLines(skill.markdown),
       similarCases,
+      signal: request.signal,
     }));
   } catch (error) {
+    if (request.signal.aborted) {
+      return Response.json({ error: "請求已取消" }, { status: 499 });
+    }
     const message = error instanceof Error ? error.message : "草稿失敗";
     const classified = classifyOfficeError(error);
     await appendOfficeDiagnosticLog({

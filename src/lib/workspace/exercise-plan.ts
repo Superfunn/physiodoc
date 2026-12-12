@@ -95,6 +95,7 @@ export async function planExerciseSheet(input: {
   similarExercises?: Array<{ exercises: Array<{ blockId: string; dose: string }> }>;
   env?: EnvInput;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<{ offline: true } | { offline: false; items: ExerciseAdjustment[]; skippedReason?: "hbt_refused" }> {
   if (
     isHbtRefused({
@@ -130,7 +131,7 @@ export async function planExerciseSheet(input: {
       role: "user",
       content: `患側：${input.facts.side}\n負重：${input.facts.weightBearing}\n診斷：${input.facts.diagnosis}\n禁忌：${input.facts.contraindications}\n紀錄：${summary.masked}\n母版動作：${[...allowed.values()].join("、")}`,
     },
-  ]);
+  ], SCHEMA, input.signal);
   const parsed = JSON.parse(content) as { items?: ExerciseAdjustment[] };
   const used = new Set<string>();
   const items: ExerciseAdjustment[] = [];
@@ -153,6 +154,7 @@ async function planFromBlocks(
     doses?: Array<{ blockId: string; dose: string; count: number }>;
     similarExercises?: Array<{ exercises: Array<{ blockId: string; dose: string }> }>;
     fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
   },
   env: EnvInput,
 ): Promise<{ offline: false; items: ExerciseAdjustment[] }> {
@@ -177,19 +179,23 @@ async function planFromBlocks(
     {
       role: "user",
       content: [
+        "<CURRENT_PATIENT_PROFILE_ONLY>",
         `患側：${input.facts.side}`,
         `負重：${input.facts.weightBearing}`,
         `診斷：${input.facts.diagnosis}`,
         `紀錄：${summary.masked}`,
+        "</CURRENT_PATIENT_PROFILE_ONLY>",
+        "<REFERENCE_CATALOG_AND_PATTERNS>",
         `動作目錄：${input.blocks.map((block) => `${block.blockId} ${block.displayName}（${block.sourceTemplate}）`).join("、")}`,
         `常一起出現：${pairs.map((pair) => `${names.get(pair.a) ?? pair.a}+${names.get(pair.b) ?? pair.b}`).join("、")}`,
         `常見次數：${doses.map((item) => `${names.get(item.blockId) ?? item.blockId} ${item.dose}`).join("、")}`,
         `相似個案組合：${similar
           .map((item) => item.exercises.map((exercise) => `${names.get(exercise.blockId) ?? exercise.blockId} ${exercise.dose}`).join("；"))
           .join(" | ")}`,
+        "</REFERENCE_CATALOG_AND_PATTERNS>",
       ].join("\n"),
     },
-  ], BLOCK_SCHEMA);
+  ], BLOCK_SCHEMA, input.signal);
   const parsed = JSON.parse(content) as { items?: Array<{ blockId?: string; dose?: string; laterality?: string }> };
   const used = new Set<string>();
   const items: ExerciseAdjustment[] = [];
@@ -210,6 +216,7 @@ async function complete(
   fetchImpl: typeof fetch,
   messages: Array<{ role: "system" | "user"; content: string }>,
   schema: typeof SCHEMA | typeof BLOCK_SCHEMA = SCHEMA,
+  signal?: AbortSignal,
 ): Promise<string> {
   const endpoint = `${env.xaiBaseUrl.replace(/\/$/, "")}/chat/completions`;
   return completeXaiChatJson({
@@ -226,5 +233,6 @@ async function complete(
     maxRetries: 2,
     baseBackoffMs: 600,
     taskLabel: "運動紙",
+    signal,
   });
 }

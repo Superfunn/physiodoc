@@ -61,9 +61,19 @@ export function extractRawTasks(jsonText: string): RawGoogleTask[] {
   return [];
 }
 
+function shortTaskFingerprint(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 export function tasksOnDate(jsonText: string, isoDate: string): CalendarOccurrence[] {
   const tasks = extractRawTasks(jsonText);
   const matched: CalendarOccurrence[] = [];
+  const fallbackCounts = new Map<string, number>();
 
   for (const task of tasks) {
     const dueDay = taskDueDateKey(task);
@@ -71,8 +81,15 @@ export function tasksOnDate(jsonText: string, isoDate: string): CalendarOccurren
     const title = (task.title ?? "").trim();
     const description = (task.notes ?? "").trim();
     if (!title && !description) continue;
+    let uid = (task.id ?? "").trim();
+    if (!uid) {
+      const fp = shortTaskFingerprint(`${isoDate}|${title}`);
+      const count = (fallbackCounts.get(fp) ?? 0) + 1;
+      fallbackCounts.set(fp, count);
+      uid = count === 1 ? `task-${isoDate}-${fp}` : `task-${isoDate}-${fp}-${count}`;
+    }
     matched.push({
-      uid: task.id || `${isoDate}-${matched.length}`,
+      uid,
       start: new Date(`${isoDate}T09:00:00+08:00`),
       title,
       description,

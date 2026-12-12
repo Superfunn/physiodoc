@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Archive, Calendar, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Upload } from "lucide-react";
+import { AlertTriangle, Archive, Calendar, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, ShieldAlert, Sparkles, Upload, UserCheck } from "lucide-react";
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
@@ -34,6 +34,7 @@ import { isStaticMode } from "@/lib/runtime/mode";
 import {
   buildCombinedProgressNotesText,
   bundleBatchProductsZip,
+  detectCrossPatientLeaks,
   validateBatchCasesBeforeExport,
   type BatchValidationIssue,
 } from "@/lib/batch/bundle";
@@ -41,21 +42,29 @@ import {
   buildClipboardPromptForCases,
   createDynamicBatchRunner,
   DEFAULT_BATCH_CONCURRENCY,
+  isCancelledAbortError,
+  mintCaseRunToken,
   type BatchCaseStageUpdate,
   type BatchProgressSnapshot,
+  type CaseRunExecutionGuard,
   type DynamicBatchQueueController,
 } from "@/lib/batch/runner";
 import {
+  cloneCaseSessionSnapshot,
+  computePatientIdentityHash,
+  computeSessionPatientIdentityHash,
   createCaseSessionFromEvent,
   createManualCaseSession,
+  doesSessionMatchEventIdentity,
   eventSessionKey,
   loadBatchStateFromStorage,
   saveBatchStateToStorage,
   summariseCaseStatus,
   type BatchJobStage,
+  type CaseExercisePlan,
   type CaseSession,
 } from "@/lib/batch/state";
-import { parseCalendarTitle } from "@/lib/calendar/title";
+import { parseCalendarTitle, sanitizePatientNameOnly } from "@/lib/calendar/title";
 import type { LocalConfig } from "@/lib/config";
 import type { Posture, TemplateSide, WeightBearing } from "@/lib/consistency/check";
 import { buildStructuredRemarks, SAFETY_SENTENCE } from "@/lib/docx/remarks";
@@ -131,6 +140,15 @@ const SIDES: TemplateSide[] = ["Any", "L", "R", "Bilateral"];
 const WEIGHTS: WeightBearing[] = ["未指定", "NWB", "TDWB", "PWB", "FWB"];
 const POSTURES: Posture[] = ["Lying", "Sitting", "Standing"];
 
+const EDITOR_SLOT_THEMES = [
+  { pill: "bg-sky-700 text-white", bar: "border-sky-300 bg-sky-50/95 text-sky-950" },
+  { pill: "bg-teal-700 text-white", bar: "border-teal-300 bg-teal-50/95 text-teal-950" },
+  { pill: "bg-indigo-700 text-white", bar: "border-indigo-300 bg-indigo-50/95 text-indigo-950" },
+  { pill: "bg-amber-700 text-white", bar: "border-amber-300 bg-amber-50/95 text-amber-950" },
+  { pill: "bg-rose-700 text-white", bar: "border-rose-300 bg-rose-50/95 text-rose-950" },
+  { pill: "bg-purple-700 text-white", bar: "border-purple-300 bg-purple-50/95 text-purple-950" },
+] as const;
+
 function isActiveSessionEditorEqual(existing: CaseSession | undefined, next: CaseSession): boolean {
   if (!existing) return false;
   return (
@@ -165,7 +183,9 @@ export function Workspace() {
   const [status, setStatus] = useState<Status | null>(null);
   const [loadError, setLoadError] = useState("");
   const [facts, setFacts] = useState<CaseFacts>(() => emptyFacts(""));
+  const factsRef = useRef<CaseFacts>(facts);
   const [titleRaw, setTitleRaw] = useState("");
+  const titleRawRef = useRef<string>(titleRaw);
   const [note, setNote] = useState("");
   const [uncertain, setUncertain] = useState<string[]>([]);
   const [fields, setFields] = useState<PastedField[]>([]);
@@ -234,14 +254,17 @@ export function Workspace() {
   const [activeCaseId, setActiveCaseId] = useState<string>(() => "manual:initial");
   const activeCaseIdRef = useRef<string>("manual:initial");
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
+  const selectedCaseIdsRef = useRef<string[]>([]);
   const [sessionsById, setSessionsById] = useState<Record<string, CaseSession>>({});
   const sessionsByIdRef = useRef<Record<string, CaseSession>>({});
+  const caseRunGuardsRef = useRef<Map<string, CaseRunExecutionGuard>>(new Map());
   const batchControllerRef = useRef<DynamicBatchQueueController | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchZipping, setBatchZipping] = useState(false);
   const [batchProgress, setBatchProgress] = useState<BatchProgressSnapshot | null>(null);
   const [batchValidationOpen, setBatchValidationOpen] = useState(false);
   const [batchValidationIssues, setBatchValidationIssues] = useState<BatchValidationIssue[]>([]);
+  const [leakOverrideAck, setLeakOverrideAck] = useState(false);
   const [copiedHint, setCopiedHint] = useState("");
   const restoredStorageRef = useRef(false);
 
@@ -250,12 +273,54 @@ export function Workspace() {
   }, [activeCaseId]);
 
   useEffect(() => {
-    sessionsByIdRef.current = sessionsById;
-  }, [sessionsById]);
+    selectedCaseIdsRef.current = selectedCaseIds;
+  }, [selectedCaseIds]);
+
+  useEffect(() => {
+    factsRef.current = facts;
+  }, [facts]);
+
+  useEffect(() => {
+    titleRawRef.current = titleRaw;
+  }, [titleRaw]);
+
+  /**
+   * Single authoritative mutator for `sessionsByIdRef` + React `sessionsById` state.
+   * Prevents stale React renders from rolling back newer async/ref writes.
+   */
+  function commitSessions(
+    updater: (prev: Record<string, CaseSession>) => Record<string, CaseSession>,
+  ): Record<string, CaseSession> {
+    const current = sessionsByIdRef.current;
+    const next = updater(current);
+    if (next === current) return current;
+    sessionsByIdRef.current = next;
+    setSessionsById(() => sessionsByIdRef.current);
+    return next;
+  }
+
+  function updateSessionById(
+    caseId: string,
+    updater: (existing: CaseSession) => CaseSession,
+  ): void {
+    commitSessions((prev) => {
+      const existing = prev[caseId];
+      if (!existing) return prev;
+      const updated = updater(existing);
+      if (updated === existing) return prev;
+      return { ...prev, [caseId]: updated };
+    });
+  }
 
   const busy = busyByCase[activeCaseId] ?? "";
 
-  function setBusyFor(caseId: string, message: string) {
+  function setBusyFor(caseId: string, message: string, guardRunToken?: string) {
+    if (guardRunToken && !message) {
+      const currentGuard = caseRunGuardsRef.current.get(caseId);
+      if (currentGuard && currentGuard.runToken !== guardRunToken) {
+        return;
+      }
+    }
     setBusyByCase((prev) => {
       if ((prev[caseId] ?? "") === message) return prev;
       const next = { ...prev };
@@ -265,30 +330,111 @@ export function Workspace() {
     });
   }
 
-  /**
-   * Route an async result to the case that started the request.
-   * - If that case is still on screen, apply it to the live editor state.
-   * - If the user switched to another patient meanwhile, patch only the stored session
-   *   of the original case (never the patient currently on screen).
-   * - If the case was removed / reset in the meantime, drop the result.
-   */
-  function writeCaseResult(targetCaseId: string, patch: Partial<CaseSession>, applyToEditor: () => void) {
-    if (activeCaseIdRef.current === targetCaseId) {
-      applyToEditor();
-      return;
+  function abortCaseAiRun(caseId: string) {
+    batchControllerRef.current?.cancelCase(caseId);
+    const guard = caseRunGuardsRef.current.get(caseId);
+    if (guard) {
+      caseRunGuardsRef.current.delete(caseId);
+      guard.controller.abort();
     }
-    const existing = sessionsByIdRef.current[targetCaseId];
-    if (!existing) return;
-    const merged: CaseSession = { ...existing, ...patch, id: targetCaseId };
-    sessionsByIdRef.current = { ...sessionsByIdRef.current, [targetCaseId]: merged };
-    setSessionsById((prev) => ({
-      ...prev,
-      [targetCaseId]: { ...(prev[targetCaseId] ?? existing), ...patch, id: targetCaseId },
+    setBusyByCase((prev) => {
+      if (!(caseId in prev)) return prev;
+      const next = { ...prev };
+      delete next[caseId];
+      return next;
+    });
+  }
+
+  function abortAllCaseAiRuns() {
+    batchControllerRef.current?.cancelAll();
+    for (const guard of caseRunGuardsRef.current.values()) {
+      guard.controller.abort();
+    }
+    caseRunGuardsRef.current.clear();
+    setBusyByCase({});
+  }
+
+  function issueSingleCaseRunGuard(
+    caseId: string,
+    snapshot: Pick<CaseSession, "facts" | "titleRaw">,
+  ): CaseRunExecutionGuard {
+    abortCaseAiRun(caseId);
+    const guard: CaseRunExecutionGuard = {
+      caseId,
+      runToken: mintCaseRunToken(caseId),
+      patientIdentityHash: computeSessionPatientIdentityHash(snapshot),
+      controller: new AbortController(),
+    };
+    caseRunGuardsRef.current.set(caseId, guard);
+    updateSessionById(caseId, (existing) => ({
+      ...existing,
+      lastRunToken: guard.runToken,
+      patientIdentityHash: guard.patientIdentityHash,
     }));
+    return guard;
   }
 
   function isCaseStillPresent(caseId: string): boolean {
     return activeCaseIdRef.current === caseId || Boolean(sessionsByIdRef.current[caseId]);
+  }
+
+  function resolveCurrentTargetIdentityHash(caseId: string): string | null {
+    if (activeCaseIdRef.current === caseId) {
+      return computePatientIdentityHash({
+        caseNumber: factsRef.current.caseNumber,
+        name: factsRef.current.name,
+        titleRaw: titleRawRef.current,
+      });
+    }
+    const stored = sessionsByIdRef.current[caseId];
+    if (!stored) return null;
+    return computeSessionPatientIdentityHash(stored);
+  }
+
+  /**
+   * Dual write verification:
+   * Only allows an async AI response to land if `caseId` still exists, `runToken` matches the
+   * latest issued run for that case, its AbortController has not been aborted, AND the target
+   * case's patient identity fingerprint has not changed to another patient!
+   */
+  function canCommitAiRunResult(params: {
+    caseId: string;
+    runToken: string;
+    patientIdentityHash: string;
+  }): boolean {
+    if (!isCaseStillPresent(params.caseId)) return false;
+    const activeGuard = caseRunGuardsRef.current.get(params.caseId);
+    if (!activeGuard) return false;
+    if (activeGuard.controller.signal.aborted) return false;
+    if (activeGuard.runToken !== params.runToken) return false;
+    const currentIdentityHash = resolveCurrentTargetIdentityHash(params.caseId);
+    if (!currentIdentityHash || currentIdentityHash !== params.patientIdentityHash) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Route an async result to the case that started the request.
+   * - Always updates `sessionsByIdRef` + `sessionsById` for `targetCaseId` atomically.
+   * - Only updates the live screen state if `activeCaseIdRef.current === targetCaseId`.
+   */
+  function writeCaseResult(targetCaseId: string, patch: Partial<CaseSession>, applyToEditor: () => void) {
+    commitSessions((prev) => {
+      const existing = prev[targetCaseId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [targetCaseId]: {
+          ...existing,
+          ...patch,
+          id: targetCaseId,
+        },
+      };
+    });
+    if (activeCaseIdRef.current === targetCaseId) {
+      applyToEditor();
+    }
   }
 
   useEffect(() => {
@@ -495,8 +641,7 @@ export function Workspace() {
       restoredStorageRef.current = true;
       const saved = loadBatchStateFromStorage();
       if (saved && Object.keys(saved.sessionsById).length > 0) {
-        sessionsByIdRef.current = saved.sessionsById;
-        setSessionsById(saved.sessionsById);
+        commitSessions(() => saved.sessionsById);
         setSelectedCaseIds(saved.selectedCaseIds);
         const target = saved.sessionsById[saved.activeCaseId];
         if (target) {
@@ -568,9 +713,10 @@ export function Workspace() {
   }
 
   function captureActiveSessionSnapshot(override?: Partial<CaseSession>): CaseSession {
-    const existing = sessionsById[activeCaseId];
+    const currentId = activeCaseIdRef.current;
+    const existing = sessionsByIdRef.current[currentId];
     return {
-      id: activeCaseId,
+      id: currentId,
       sourceEventUid: existing?.sourceEventUid,
       startIso: existing?.startIso,
       facts,
@@ -600,55 +746,65 @@ export function Workspace() {
       batchMessage: existing?.batchMessage,
       aiGeneratedAt: existing?.aiGeneratedAt,
       exportedAt: existing?.exportedAt,
+      lastRunToken: existing?.lastRunToken,
+      patientIdentityHash: computePatientIdentityHash({
+        caseNumber: facts.caseNumber,
+        name: facts.name,
+        titleRaw,
+      }),
       ...override,
     };
   }
 
   function hydrateEditorFromSession(session: CaseSession, fallbackLabels: string[] = labels) {
-    setActiveCaseId(session.id);
-    activeCaseIdRef.current = session.id;
-    setFacts(session.facts);
+    const cloned = cloneCaseSessionSnapshot(session);
+    setActiveCaseId(cloned.id);
+    activeCaseIdRef.current = cloned.id;
+    factsRef.current = cloned.facts;
+    titleRawRef.current = cloned.titleRaw;
+    setFacts(cloned.facts);
     const syncedFields =
-      session.fields.length > 0
-        ? session.fields
+      cloned.fields.length > 0
+        ? cloned.fields
         : fallbackLabels.map((label) => ({ label, content: "", evidenceSnippet: "" }));
     setFields(syncedFields);
-    setEmsManualScores(session.emsManualScores ?? {});
-    setEmsClearedKeys(session.emsClearedKeys ?? {});
-    setEmsCustomTotal(Boolean(session.emsCustomTotal));
-    setTitleRaw(session.titleRaw);
-    setNote(session.note);
-    setUncertain(session.uncertain);
-    setCustomHbtCount(session.customHbtCount);
-    setCustomPendingText(session.customPendingText);
-    setResolvedHistory(session.resolvedHistory);
-    setExpandedMcLabels(session.expandedMcLabels);
-    setSelectedFile(session.selectedFile);
-    setExercisePlan(session.exercisePlan);
-    setReplaceIndex(session.replaceIndex);
-    setBandColor(session.bandColor);
-    setSandbagWeight(session.sandbagWeight);
-    setExerciseRemark(session.exerciseRemark ?? "");
-    setPasted(session.pasted);
-    setDirty(session.dirty);
-    setConflictAck(session.conflictAck);
-    setExportError(session.exportError);
-    setBlocks(session.blocks);
+    setEmsManualScores(cloned.emsManualScores ?? {});
+    setEmsClearedKeys(cloned.emsClearedKeys ?? {});
+    setEmsCustomTotal(Boolean(cloned.emsCustomTotal));
+    setTitleRaw(cloned.titleRaw);
+    setNote(cloned.note);
+    setUncertain(cloned.uncertain);
+    setCustomHbtCount(cloned.customHbtCount);
+    setCustomPendingText(cloned.customPendingText);
+    setResolvedHistory(cloned.resolvedHistory);
+    setExpandedMcLabels(cloned.expandedMcLabels);
+    setSelectedFile(cloned.selectedFile);
+    setExercisePlan(cloned.exercisePlan);
+    setReplaceIndex(cloned.replaceIndex);
+    setBandColor(cloned.bandColor);
+    setSandbagWeight(cloned.sandbagWeight);
+    setExerciseRemark(cloned.exerciseRemark ?? "");
+    setPasted(cloned.pasted);
+    setDirty(cloned.dirty);
+    setConflictAck(cloned.conflictAck);
+    setExportError(cloned.exportError);
+    setBlocks(cloned.blocks);
     setActiveLabel("");
-    if (isHbtRefused({ title: session.titleRaw, note: session.note, fields: syncedFields })) {
+    setEditingDescIndex(null);
+    if (isHbtRefused({ title: cloned.titleRaw, note: cloned.note, fields: syncedFields })) {
       setGalleryOpen(false);
-    } else if ((session.exercisePlan?.items.length ?? 0) > 0) {
+    } else if ((cloned.exercisePlan?.items.length ?? 0) > 0) {
       setGalleryOpen(false);
     } else {
       setGalleryOpen(true);
     }
   }
 
-  // Mirror active case editor state into sessionsById without unnecessary state churn
+  // Mirror active case editor state into sessionsByIdRef + sessionsById atomically
   useEffect(() => {
     if (!restoredStorageRef.current) return;
 
-    setSessionsById((prev) => {
+    commitSessions((prev) => {
       const existing = prev[activeCaseId];
       const nextSession: CaseSession = {
         id: activeCaseId,
@@ -681,11 +837,16 @@ export function Workspace() {
         batchMessage: existing?.batchMessage,
         aiGeneratedAt: existing?.aiGeneratedAt,
         exportedAt: existing?.exportedAt,
+        lastRunToken: existing?.lastRunToken,
+        patientIdentityHash: computePatientIdentityHash({
+          caseNumber: facts.caseNumber,
+          name: facts.name,
+          titleRaw,
+        }),
       };
       if (isActiveSessionEditorEqual(existing, nextSession)) {
         return prev;
       }
-      sessionsByIdRef.current = { ...sessionsByIdRef.current, [activeCaseId]: nextSession };
       return { ...prev, [activeCaseId]: nextSession };
     });
   }, [
@@ -725,17 +886,39 @@ export function Workspace() {
     });
   }, [selectedCaseIds, activeCaseId, sessionsById]);
 
+  function resolveOrCreateEventSession(
+    sourceMap: Record<string, CaseSession>,
+    event: CalendarListItem,
+  ): { key: string; session: CaseSession; identityMismatch: boolean } {
+    const key = eventSessionKey(event);
+    const existing = sourceMap[key];
+    if (existing) {
+      if (doesSessionMatchEventIdentity(existing, event)) {
+        return { key, session: existing, identityMismatch: false };
+      }
+      abortCaseAiRun(key);
+      const fresh = createCaseSessionFromEvent({
+        event,
+        calendarDateIso: calendarDate,
+        fallbackDottedDate: todayInHongKong().dotted,
+        labels,
+      });
+      return { key, session: fresh, identityMismatch: true };
+    }
+    const created = createCaseSessionFromEvent({
+      event,
+      calendarDateIso: calendarDate,
+      fallbackDottedDate: todayInHongKong().dotted,
+      labels,
+    });
+    return { key, session: created, identityMismatch: false };
+  }
+
   function switchToCaseSession(targetSession: CaseSession) {
-    if (targetSession.id === activeCaseId) return;
+    if (targetSession.id === activeCaseIdRef.current) return;
     const snapshot = captureActiveSessionSnapshot();
-    const freshTarget = sessionsByIdRef.current[targetSession.id] ?? sessionsById[targetSession.id] ?? targetSession;
-    const nextMap = {
-      ...sessionsByIdRef.current,
-      [snapshot.id]: snapshot,
-      [targetSession.id]: freshTarget,
-    };
-    sessionsByIdRef.current = nextMap;
-    setSessionsById((prev) => ({
+    const freshTarget = sessionsByIdRef.current[targetSession.id] ?? targetSession;
+    commitSessions((prev) => ({
       ...prev,
       [snapshot.id]: snapshot,
       [targetSession.id]: prev[targetSession.id] ?? freshTarget,
@@ -744,35 +927,34 @@ export function Workspace() {
   }
 
   function toggleEventChecked(event: CalendarListItem) {
-    const key = eventSessionKey(event);
     const snapshot = captureActiveSessionSnapshot();
-    const existingOrNew =
-      sessionsByIdRef.current[key] ??
-      sessionsById[key] ??
-      createCaseSessionFromEvent({
-        event,
-        calendarDateIso: calendarDate,
-        fallbackDottedDate: todayInHongKong().dotted,
-        labels,
-      });
+    const currentMap = { ...sessionsByIdRef.current, [snapshot.id]: snapshot };
+    const { key, session: existingOrNew, identityMismatch } = resolveOrCreateEventSession(currentMap, event);
+    if (identityMismatch) {
+      showCopiedHint("偵測到個案身份變更，已另開全新草稿以防資料混淆");
+    }
 
-    sessionsByIdRef.current = {
-      ...sessionsByIdRef.current,
-      [snapshot.id]: snapshot,
-      [key]: sessionsByIdRef.current[key] ?? existingOrNew,
-    };
-    setSessionsById((prev) => ({
+    commitSessions((prev) => ({
       ...prev,
       [snapshot.id]: snapshot,
-      [key]: prev[key] ?? existingOrNew,
+      [key]: identityMismatch ? existingOrNew : (prev[key] ?? existingOrNew),
     }));
 
     const alreadyChecked = selectedCaseIds.includes(key);
     if (alreadyChecked) {
+      abortCaseAiRun(key);
+      updateSessionById(key, (sess) =>
+        sess.batchStage === "queued" ||
+        sess.batchStage === "loading" ||
+        sess.batchStage === "drafting" ||
+        sess.batchStage === "planning"
+          ? { ...sess, batchStage: "idle", batchMessage: undefined }
+          : sess,
+      );
       const remaining = selectedCaseIds.filter((id) => id !== key);
       setSelectedCaseIds(remaining);
-      if (activeCaseId === key && remaining.length > 0) {
-        const nextActive = sessionsByIdRef.current[remaining[0]!] ?? sessionsById[remaining[0]!] ?? existingOrNew;
+      if (activeCaseIdRef.current === key && remaining.length > 0) {
+        const nextActive = sessionsByIdRef.current[remaining[0]!] ?? existingOrNew;
         hydrateEditorFromSession(nextActive);
       }
     } else {
@@ -806,29 +988,27 @@ export function Workspace() {
   function selectAllCalendarEvents() {
     if (events.length === 0) return;
     const snapshot = captureActiveSessionSnapshot();
+    // Authoritative source ONLY: sessionsByIdRef.current + live active snapshot (never stale sessionsById)
     const nextSessions: Record<string, CaseSession> = {
       ...sessionsByIdRef.current,
-      ...sessionsById,
       [snapshot.id]: snapshot,
     };
     const allIds: string[] = [];
     const newlyAddedForBatch: CaseSession[] = [];
+    let hadMismatch = false;
     for (const event of events) {
-      const key = eventSessionKey(event);
+      const { key, session: resolved, identityMismatch } = resolveOrCreateEventSession(nextSessions, event);
+      if (identityMismatch) hadMismatch = true;
       allIds.push(key);
-      if (!nextSessions[key]) {
-        nextSessions[key] = createCaseSessionFromEvent({
-          event,
-          calendarDateIso: calendarDate,
-          fallbackDottedDate: todayInHongKong().dotted,
-          labels,
-        });
-      }
+      nextSessions[key] = resolved;
       const sess = nextSessions[key]!;
       const st = summariseCaseStatus(sess).stage;
       if (st === "idle" || st === "error") {
         newlyAddedForBatch.push(sess);
       }
+    }
+    if (hadMismatch) {
+      showCopiedHint("偵測到事件病人身份變更，已建立全新獨立草稿");
     }
     // Preserve any manually added selected cases as well
     for (const prevId of selectedCaseIds) {
@@ -836,10 +1016,9 @@ export function Workspace() {
         allIds.push(prevId);
       }
     }
-    sessionsByIdRef.current = nextSessions;
-    setSessionsById(nextSessions);
+    commitSessions(() => nextSessions);
     setSelectedCaseIds(allIds);
-    if (!allIds.includes(activeCaseId) && allIds[0] && nextSessions[allIds[0]]) {
+    if (!allIds.includes(activeCaseIdRef.current) && allIds[0] && nextSessions[allIds[0]]) {
       hydrateEditorFromSession(nextSessions[allIds[0]]);
     }
     if (batchControllerRef.current?.isRunning() && status?.aiReady && newlyAddedForBatch.length > 0) {
@@ -849,6 +1028,9 @@ export function Workspace() {
 
   function clearMultiSelection() {
     const idsToPurge = new Set(selectedCaseIds);
+    abortAllCaseAiRuns();
+    setBatchRunning(false);
+    setBatchProgress(null);
     const activeWasSelected = idsToPurge.has(activeCaseIdRef.current);
     setSelectedCaseIds([]);
 
@@ -857,15 +1039,11 @@ export function Workspace() {
         dottedDate: isoToDotted(calendarDate) || todayInHongKong().dotted,
         labels,
       });
-      const nextSessions: Record<string, CaseSession> = { ...sessionsByIdRef.current };
-      for (const id of idsToPurge) delete nextSessions[id];
-      nextSessions[freshManual.id] = freshManual;
-      sessionsByIdRef.current = nextSessions;
-      setSessionsById((prev) => {
-        const updated = { ...prev };
-        for (const id of idsToPurge) delete updated[id];
-        updated[freshManual.id] = freshManual;
-        return updated;
+      commitSessions((prev) => {
+        const nextSessions: Record<string, CaseSession> = { ...prev };
+        for (const id of idsToPurge) delete nextSessions[id];
+        nextSessions[freshManual.id] = freshManual;
+        return nextSessions;
       });
       setStrokePowerOpenCaseId(null);
       setEditingDescIndex(null);
@@ -874,22 +1052,28 @@ export function Workspace() {
       setCopiedHint("");
       hydrateEditorFromSession(freshManual);
     } else {
-      const nextSessions: Record<string, CaseSession> = { ...sessionsByIdRef.current };
-      for (const id of idsToPurge) delete nextSessions[id];
-      sessionsByIdRef.current = nextSessions;
-      setSessionsById((prev) => {
-        const updated = { ...prev };
-        for (const id of idsToPurge) delete updated[id];
-        return updated;
+      commitSessions((prev) => {
+        const nextSessions: Record<string, CaseSession> = { ...prev };
+        for (const id of idsToPurge) delete nextSessions[id];
+        return nextSessions;
       });
     }
   }
 
   function removeCaseFromQueue(caseId: string) {
+    abortCaseAiRun(caseId);
+    updateSessionById(caseId, (sess) =>
+      sess.batchStage === "queued" ||
+      sess.batchStage === "loading" ||
+      sess.batchStage === "drafting" ||
+      sess.batchStage === "planning"
+        ? { ...sess, batchStage: "idle", batchMessage: undefined }
+        : sess,
+    );
     const remaining = selectedCaseIds.filter((id) => id !== caseId);
     setSelectedCaseIds(remaining);
-    if (activeCaseId === caseId && remaining.length > 0) {
-      const nextTarget = sessionsById[remaining[0]!];
+    if (activeCaseIdRef.current === caseId && remaining.length > 0) {
+      const nextTarget = sessionsByIdRef.current[remaining[0]!];
       if (nextTarget) hydrateEditorFromSession(nextTarget);
     }
   }
@@ -906,12 +1090,7 @@ export function Workspace() {
         ? [...selectedCaseIds, snapshot.id]
         : selectedCaseIds;
     const nextSelected = [...baseSelected, newSession.id];
-    sessionsByIdRef.current = {
-      ...sessionsByIdRef.current,
-      [snapshot.id]: snapshot,
-      [newSession.id]: newSession,
-    };
-    setSessionsById((prev) => ({
+    commitSessions((prev) => ({
       ...prev,
       [snapshot.id]: snapshot,
       [newSession.id]: newSession,
@@ -922,24 +1101,19 @@ export function Workspace() {
 
   function clearCase() {
     const oldCaseId = activeCaseIdRef.current;
+    abortCaseAiRun(oldCaseId);
     const freshManual = createManualCaseSession({
       dottedDate: isoToDotted(calendarDate) || todayInHongKong().dotted,
       labels,
     });
-    const nextSessions: Record<string, CaseSession> = {
-      ...sessionsByIdRef.current,
-    };
-    delete nextSessions[oldCaseId];
-    nextSessions[freshManual.id] = freshManual;
-    sessionsByIdRef.current = nextSessions;
+    commitSessions((prev) => {
+      const nextSessions: Record<string, CaseSession> = { ...prev };
+      delete nextSessions[oldCaseId];
+      nextSessions[freshManual.id] = freshManual;
+      return nextSessions;
+    });
 
     setSelectedCaseIds((prev) => prev.filter((id) => id !== oldCaseId));
-    setSessionsById((prev) => {
-      const updated = { ...prev };
-      delete updated[oldCaseId];
-      updated[freshManual.id] = freshManual;
-      return updated;
-    });
     setStrokePowerOpenCaseId(null);
     setEditingDescIndex(null);
     setPasteMode(false);
@@ -960,24 +1134,33 @@ export function Workspace() {
 
   function applyTitle(raw: string) {
     const parsed = parseCalendarTitle(raw);
+    titleRawRef.current = raw;
     setTitleRaw(raw);
     setUncertain(uncertainLabels(parsed));
-    setFacts((current) => ({
-      ...current,
-      orgCode: parsed.orgCode.value,
-      categoryLetter: parsed.categoryLetter.value,
-      caseNumber: parsed.caseNumber.value,
-      name: parsed.name.value,
-      address: parsed.address.value,
-    }));
+    setFacts((current) => {
+      const next = {
+        ...current,
+        orgCode: parsed.orgCode.value,
+        categoryLetter: parsed.categoryLetter.value,
+        caseNumber: parsed.caseNumber.value,
+        name: parsed.name.value,
+        address: parsed.address.value,
+      };
+      factsRef.current = next;
+      return next;
+    });
   }
 
   function selectEvent(event: CalendarListItem) {
     const key = eventSessionKey(event);
-    const existing = sessionsById[key];
-    if (existing) {
+    const existing = sessionsByIdRef.current[key];
+    if (existing && doesSessionMatchEventIdentity(existing, event)) {
       switchToCaseSession(existing);
       return;
+    }
+    if (existing) {
+      abortCaseAiRun(key);
+      showCopiedHint("偵測到個案身份變更，已另開全新草稿以防資料混淆");
     }
     if (selectedCaseIds.length > 0) {
       const created = createCaseSessionFromEvent({
@@ -986,6 +1169,7 @@ export function Workspace() {
         fallbackDottedDate: todayInHongKong().dotted,
         labels,
       });
+      commitSessions((prev) => ({ ...prev, [created.id]: created }));
       switchToCaseSession(created);
       return;
     }
@@ -996,23 +1180,39 @@ export function Workspace() {
         fallbackDottedDate: todayInHongKong().dotted,
         labels,
       });
-      setSessionsById((prev) => ({ ...prev, [created.id]: created }));
+      commitSessions((prev) => ({ ...prev, [created.id]: created }));
       hydrateEditorFromSession(created);
     });
   }
 
   async function generateDraft() {
     if (!status?.aiReady) return;
-    // Lock the target case: every result of this request belongs to THIS case only,
-    // even if the clinician switches to another patient while the AI is still working.
-    const targetCaseId = activeCaseIdRef.current;
-    const lockedFacts = facts;
-    const lockedNote = note;
-    const lockedTitle = titleRaw;
-    const lockedFields = fields;
+    // Lock immutable deep-cloned snapshot, unique runToken, patientIdentityHash, and AbortController
+    const activeSnap = captureActiveSessionSnapshot();
+    commitSessions((prev) => ({ ...prev, [activeSnap.id]: activeSnap }));
+    const lockedSession = cloneCaseSessionSnapshot(activeSnap);
+    const targetCaseId = lockedSession.id;
+    const lockedFacts = lockedSession.facts;
+    const lockedNote = lockedSession.note;
+    const lockedTitle = lockedSession.titleRaw;
+    const lockedFields = lockedSession.fields;
+
+    const guard = issueSingleCaseRunGuard(targetCaseId, lockedSession);
+    const signal = guard.controller.signal;
+    const verifyWrite = () =>
+      canCommitAiRunResult({
+        caseId: targetCaseId,
+        runToken: guard.runToken,
+        patientIdentityHash: guard.patientIdentityHash,
+      });
+
     setExportError("");
     const preSkipExercise = isHbtRefused({ note: lockedNote, title: lockedTitle, fields: lockedFields });
-    setBusyFor(targetCaseId, preSkipExercise ? "整理診症紀錄（HBT refused 略過運動圖）…" : "同步整理診症紀錄及組裝運動紙…");
+    setBusyFor(
+      targetCaseId,
+      preSkipExercise ? "整理診症紀錄（HBT refused 略過運動圖）…" : "同步整理診症紀錄及組裝運動紙…",
+      guard.runToken,
+    );
     setResolvedHistory({});
     setEmsManualScores({});
     setEmsClearedKeys({});
@@ -1029,20 +1229,41 @@ export function Workspace() {
 
     let draftedFields: PastedField[] = lockedFields;
     try {
-      const payload = await requestClientDraft({ facts: lockedFacts, note: lockedNote, labels });
-      if (!isCaseStillPresent(targetCaseId)) {
-        setBusyFor(targetCaseId, "");
+      const payload = await requestClientDraft(
+        { facts: lockedFacts, note: lockedNote, labels },
+        { signal },
+      );
+      if (!verifyWrite()) {
+        setBusyFor(targetCaseId, "", guard.runToken);
         return;
       }
       if (!payload.offline && payload.fields) {
-        draftedFields = sortProgressFields(
-          payload.fields.map((item) =>
-            isRomFieldLabel(item.label) && preferredRomLabel !== "ROM"
-              ? { ...item, label: preferredRomLabel }
-              : item,
-          ),
+        const withPreferredRom = payload.fields.map((item) =>
+          isRomFieldLabel(item.label) && preferredRomLabel !== "ROM"
+            ? { ...item, label: preferredRomLabel }
+            : { ...item },
         );
-        const nextFields = draftedFields;
+        const existingNorms = new Set(withPreferredRom.map((f) => f.label.trim().toLowerCase()));
+        const hasAnyRomSlot = withPreferredRom.some((f) => isRomFieldLabel(f.label));
+        const missingStandardSlots = labels
+          .filter((label) => {
+            if (isRomFieldLabel(label) && hasAnyRomSlot) return false;
+            return !existingNorms.has(label.trim().toLowerCase());
+          })
+          .map((label) => ({
+            label: isRomFieldLabel(label) && preferredRomLabel !== "ROM" ? preferredRomLabel : label,
+            content: "",
+            evidenceSnippet: "",
+          }));
+        const withRequiredSlots = [...withPreferredRom, ...missingStandardSlots];
+        draftedFields = applyAutoEmsToDraftFields(
+          applyClinicalCommonSense(sortProgressFields(withRequiredSlots)),
+          lockedNote,
+        );
+        const nextFields = draftedFields.map((f) => ({
+          ...f,
+          ...(f.suggestedOptions ? { suggestedOptions: [...f.suggestedOptions] } : {}),
+        }));
         writeCaseResult(
           targetCaseId,
           {
@@ -1053,12 +1274,24 @@ export function Workspace() {
             emsManualScores: {},
             emsClearedKeys: {},
             emsCustomTotal: false,
+            exportError: "",
+            aiGeneratedAt: Date.now(),
           },
-          () => setFields(touch(nextFields)),
+          () => {
+            setResolvedHistory({});
+            setEmsManualScores({});
+            setEmsClearedKeys({});
+            setEmsCustomTotal(false);
+            setExportError("");
+            setFields(touch(nextFields));
+          },
         );
       }
     } catch (error) {
-      setBusyFor(targetCaseId, "");
+      setBusyFor(targetCaseId, "", guard.runToken);
+      if (isCancelledAbortError(error, signal) || !verifyWrite()) {
+        return;
+      }
       const message = error instanceof Error ? error.message : "草稿失敗";
       writeCaseResult(targetCaseId, { exportError: message }, () => setExportError(message));
       return;
@@ -1072,28 +1305,37 @@ export function Workspace() {
         fields: draftedFields,
       });
 
-    const emptyPlan: ExercisePlanResult = { fileName: "assembled", items: [] };
+    const emptyPlan: CaseExercisePlan = { fileName: "assembled", items: [] };
     if (postSkipExercise) {
-      writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, replaceIndex: null }, () => {
-        setExercisePlan(emptyPlan);
-        setReplaceIndex(null);
-        setGalleryOpen(false);
-      });
-      setBusyFor(targetCaseId, "");
+      if (verifyWrite()) {
+        writeCaseResult(
+          targetCaseId,
+          { exercisePlan: emptyPlan, replaceIndex: null, batchStage: "ready" },
+          () => {
+            setExercisePlan(emptyPlan);
+            setReplaceIndex(null);
+            setGalleryOpen(false);
+          },
+        );
+      }
+      setBusyFor(targetCaseId, "", guard.runToken);
       return;
     }
 
     try {
-      const payload = await requestClientExercisePlan({
-        facts: lockedFacts,
-        title: lockedTitle,
-        note: lockedNote,
-        progressText: draftedFields
-          .map((field) => `${field.label} ${field.content}`)
-          .filter((line) => line.trim().length > 0)
-          .join("\n"),
-      });
-      if (!isCaseStillPresent(targetCaseId)) {
+      const payload = await requestClientExercisePlan(
+        {
+          facts: lockedFacts,
+          title: lockedTitle,
+          note: lockedNote,
+          progressText: draftedFields
+            .map((field) => `${field.label} ${field.content}`)
+            .filter((line) => line.trim().length > 0)
+            .join("\n"),
+        },
+        { signal },
+      );
+      if (!verifyWrite()) {
         return;
       }
       if (payload.error) {
@@ -1101,18 +1343,27 @@ export function Workspace() {
         throw new Error(payload.error);
       }
       if (payload.skippedReason === "hbt_refused") {
-        writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, replaceIndex: null }, () => {
-          setExercisePlan(emptyPlan);
-          setReplaceIndex(null);
-          setGalleryOpen(false);
-        });
+        writeCaseResult(
+          targetCaseId,
+          { exercisePlan: emptyPlan, replaceIndex: null, batchStage: "ready" },
+          () => {
+            setExercisePlan(emptyPlan);
+            setReplaceIndex(null);
+            setGalleryOpen(false);
+          },
+        );
       } else if (!payload.offline) {
-        const plan: ExercisePlanResult = { fileName: "assembled", items: payload.items ?? [] };
+        const plan: CaseExercisePlan = {
+          fileName: "assembled",
+          items: (payload.items ?? []).map((item) => ({ ...item })),
+        };
         const noItems = plan.items.length === 0;
         const hint = noItems ? "未有建議動作。可以在下方「範本運動圖庫」直接點選。" : "";
         writeCaseResult(
           targetCaseId,
-          noItems ? { exercisePlan: plan, exportError: hint } : { exercisePlan: plan },
+          noItems
+            ? { exercisePlan: plan, exportError: hint, batchStage: "ready" }
+            : { exercisePlan: plan, batchStage: "ready" },
           () => {
             setExercisePlan(plan);
             if (noItems) {
@@ -1125,37 +1376,59 @@ export function Workspace() {
         );
       }
     } catch (error) {
+      if (isCancelledAbortError(error, signal) || !verifyWrite()) {
+        return;
+      }
       const message = error instanceof Error ? error.message : "運動紙調整失敗";
       writeCaseResult(targetCaseId, { exportError: message }, () => setExportError(message));
     } finally {
-      setBusyFor(targetCaseId, "");
+      setBusyFor(targetCaseId, "", guard.runToken);
     }
   }
 
   async function planSheet(source: PastedField[]) {
     if (!status?.aiReady) return;
-    const targetCaseId = activeCaseIdRef.current;
-    const lockedFacts = facts;
-    const lockedNote = note;
-    const lockedTitle = titleRaw;
-    const emptyPlan: ExercisePlanResult = { fileName: "assembled", items: [] };
-    if (isHbtRefused({ note: lockedNote, title: lockedTitle, fields: source })) {
+    const activeSnap = captureActiveSessionSnapshot({ fields: source });
+    commitSessions((prev) => ({ ...prev, [activeSnap.id]: activeSnap }));
+    const lockedSession = cloneCaseSessionSnapshot(activeSnap);
+    const targetCaseId = lockedSession.id;
+    const lockedFacts = lockedSession.facts;
+    const lockedNote = lockedSession.note;
+    const lockedTitle = lockedSession.titleRaw;
+    const emptyPlan: CaseExercisePlan = { fileName: "assembled", items: [] };
+    if (isHbtRefused({ note: lockedNote, title: lockedTitle, fields: lockedSession.fields })) {
       setExercisePlan(emptyPlan);
       setReplaceIndex(null);
       setGalleryOpen(false);
       return;
     }
-    setBusyFor(targetCaseId, "按個案組裝運動紙…");
+
+    const guard = issueSingleCaseRunGuard(targetCaseId, lockedSession);
+    const signal = guard.controller.signal;
+    const verifyWrite = () =>
+      canCommitAiRunResult({
+        caseId: targetCaseId,
+        runToken: guard.runToken,
+        patientIdentityHash: guard.patientIdentityHash,
+      });
+
+    setBusyFor(targetCaseId, "按個案組裝運動紙…", guard.runToken);
     let payload: Awaited<ReturnType<typeof requestClientExercisePlan>>;
     try {
-      payload = await requestClientExercisePlan({
-        facts: lockedFacts,
-        title: lockedTitle,
-        note: lockedNote,
-        progressText: source.map((field) => `${field.label} ${field.content}`).join("\n"),
-      });
+      payload = await requestClientExercisePlan(
+        {
+          facts: lockedFacts,
+          title: lockedTitle,
+          note: lockedNote,
+          progressText: lockedSession.fields.map((field) => `${field.label} ${field.content}`).join("\n"),
+        },
+        { signal },
+      );
     } catch (error) {
-      setBusyFor(targetCaseId, "");
+      setBusyFor(targetCaseId, "", guard.runToken);
+      if (isCancelledAbortError(error, signal) || !verifyWrite()) {
+        return;
+      }
       const message = error instanceof Error ? error.message : "運動紙調整失敗";
       writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, exportError: message }, () => {
         setExercisePlan(emptyPlan);
@@ -1163,8 +1436,8 @@ export function Workspace() {
       });
       return;
     }
-    setBusyFor(targetCaseId, "");
-    if (!isCaseStillPresent(targetCaseId)) return;
+    setBusyFor(targetCaseId, "", guard.runToken);
+    if (!verifyWrite()) return;
     if (payload.error) {
       const message = payload.error;
       writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, exportError: message }, () => {
@@ -1181,7 +1454,10 @@ export function Workspace() {
       });
       return;
     }
-    const plan: ExercisePlanResult = { fileName: "assembled", items: payload.items ?? [] };
+    const plan: CaseExercisePlan = {
+      fileName: "assembled",
+      items: (payload.items ?? []).map((item) => ({ ...item })),
+    };
     const noItems = plan.items.length === 0;
     const hint = "未有建議動作。可以在下方「範本運動圖庫」直接點選。";
     writeCaseResult(targetCaseId, noItems ? { exercisePlan: plan, exportError: hint } : { exercisePlan: plan }, () => {
@@ -1501,11 +1777,17 @@ export function Workspace() {
   }
 
   async function download(progressOnly: boolean, acknowledge = conflictAck) {
-    const targetCaseId = activeCaseIdRef.current;
+    const activeSnap = captureActiveSessionSnapshot({ conflictAck: acknowledge });
+    commitSessions((prev) => ({ ...prev, [activeSnap.id]: activeSnap }));
+    const lockedSession = cloneCaseSessionSnapshot(activeSnap);
+    const targetCaseId = lockedSession.id;
+    const lockedIdentityHash = computeSessionPatientIdentityHash(lockedSession);
+
     setExportError("");
     setBlocks([]);
     setBusyFor(targetCaseId, "檢查並產生 Word…");
-    const blockItems = (exercisePlan?.items ?? []).flatMap((item) =>
+
+    const blockItems = (lockedSession.exercisePlan?.items ?? []).flatMap((item) =>
       item.blockId
         ? [
             {
@@ -1518,25 +1800,47 @@ export function Workspace() {
         : [],
     );
     const legacyItems =
-      !progressOnly && exercisePlan && exercisePlan.fileName === selectedFile && blockItems.length === 0
-        ? exercisePlan.items
+      !progressOnly &&
+      lockedSession.exercisePlan &&
+      lockedSession.exercisePlan.fileName === lockedSession.selectedFile &&
+      blockItems.length === 0
+        ? lockedSession.exercisePlan.items
         : undefined;
+
     const payload = await requestClientExport({
-      facts,
-      fields,
-      templateFile: legacyItems ? selectedFile : null,
+      facts: lockedSession.facts,
+      fields: lockedSession.fields,
+      templateFile: legacyItems ? lockedSession.selectedFile : null,
       exerciseItems: legacyItems,
       exerciseBlocks: !progressOnly && blockItems.length > 0 ? blockItems : undefined,
-      equipment: { bandColor, sandbagWeight },
-      customRemark: exerciseRemark,
+      equipment: {
+        bandColor: lockedSession.bandColor,
+        sandbagWeight: lockedSession.sandbagWeight,
+      },
+      customRemark: lockedSession.exerciseRemark,
       acknowledgeConflict: acknowledge,
       progressOnly,
     });
     setBusyFor(targetCaseId, "");
+
+    if (
+      !isCaseStillPresent(targetCaseId) ||
+      resolveCurrentTargetIdentityHash(targetCaseId) !== lockedIdentityHash
+    ) {
+      return;
+    }
+
     if (!payload.ok || !payload.files) {
-      setBlocks(payload.blocks ?? []);
-      setExportError(
-        payload.reason === "conflict" ? "有臨床衝突，確認後才可下載" : payload.error ?? "匯出被擋住",
+      const nextBlocks = payload.blocks ?? [];
+      const errMsg =
+        payload.reason === "conflict" ? "有臨床衝突，確認後才可下載" : payload.error ?? "匯出被擋住";
+      writeCaseResult(
+        targetCaseId,
+        { blocks: nextBlocks, exportError: errMsg },
+        () => {
+          setBlocks(nextBlocks);
+          setExportError(errMsg);
+        },
       );
       return;
     }
@@ -1549,32 +1853,29 @@ export function Workspace() {
       link.click();
       URL.revokeObjectURL(url);
     }
-    setDirty(false);
-    setSessionsById((prev) => {
-      const current = prev[activeCaseId];
-      if (!current) return prev;
-      return {
-        ...prev,
-        [activeCaseId]: {
-          ...current,
-          dirty: false,
-          batchStage: "exported",
-          exportedAt: Date.now(),
-        },
-      };
-    });
+    const exportedAt = Date.now();
+    writeCaseResult(
+      targetCaseId,
+      { dirty: false, batchStage: "exported", exportedAt, blocks: [], exportError: "" },
+      () => {
+        setDirty(false);
+        setBlocks([]);
+        setExportError("");
+      },
+    );
   }
 
   function resolveSelectedCaseSessions(): CaseSession[] {
     const snapshot = captureActiveSessionSnapshot();
+    // Authoritative source ONLY: sessionsByIdRef.current + live active snapshot (never stale sessionsById)
     const map: Record<string, CaseSession> = {
       ...sessionsByIdRef.current,
-      ...sessionsById,
       [snapshot.id]: snapshot,
     };
     return selectedCaseIds
       .map((id) => map[id])
-      .filter((item): item is CaseSession => Boolean(item));
+      .filter((item): item is CaseSession => Boolean(item))
+      .map((item) => cloneCaseSessionSnapshot(item));
   }
 
   function showCopiedHint(msg: string) {
@@ -1585,80 +1886,134 @@ export function Workspace() {
   }
 
   function applyBatchCaseStageUpdate(update: BatchCaseStageUpdate) {
+    if (
+      !canCommitAiRunResult({
+        caseId: update.caseId,
+        runToken: update.runToken,
+        patientIdentityHash: update.patientIdentityHash,
+      })
+    ) {
+      return;
+    }
+
     const isCurrentActive = activeCaseIdRef.current === update.caseId;
 
     if (update.stage === "ready") {
-      if (isCurrentActive) {
-        setFields(update.fields);
-        setEmsManualScores({});
-        setEmsClearedKeys({});
-        setEmsCustomTotal(false);
-        setExercisePlan(update.exercisePlan);
-        setReplaceIndex(null);
-        setResolvedHistory({});
-        setExportError("");
-        if (update.hbtRefused || update.exercisePlan.items.length > 0) {
-          setGalleryOpen(false);
-        }
-      }
-      setSessionsById((prev) => {
-        const existing = prev[update.caseId] ?? sessionsByIdRef.current[update.caseId];
+      const nextFields = update.fields.map((f) => ({
+        ...f,
+        ...(f.suggestedOptions ? { suggestedOptions: [...f.suggestedOptions] } : {}),
+      }));
+      const nextPlan: CaseExercisePlan = {
+        fileName: update.exercisePlan.fileName,
+        items: update.exercisePlan.items.map((it) => ({ ...it })),
+      };
+      commitSessions((prev) => {
+        const existing = prev[update.caseId];
         if (!existing) return prev;
         const updatedSession: CaseSession = {
           ...existing,
-          fields: update.fields,
+          fields: nextFields,
           emsManualScores: {},
           emsClearedKeys: {},
           emsCustomTotal: false,
-          exercisePlan: update.exercisePlan,
+          exercisePlan: nextPlan,
           replaceIndex: null,
           resolvedHistory: {},
           exportError: "",
           batchStage: "ready",
           batchMessage: update.message,
           aiGeneratedAt: Date.now(),
+          lastRunToken: update.runToken,
         };
-        sessionsByIdRef.current = { ...sessionsByIdRef.current, [update.caseId]: updatedSession };
         return { ...prev, [update.caseId]: updatedSession };
       });
+      if (isCurrentActive) {
+        setFields(nextFields);
+        setEmsManualScores({});
+        setEmsClearedKeys({});
+        setEmsCustomTotal(false);
+        setExercisePlan(nextPlan);
+        setReplaceIndex(null);
+        setResolvedHistory({});
+        setExportError("");
+        if (update.hbtRefused || nextPlan.items.length > 0) {
+          setGalleryOpen(false);
+        }
+      }
       return;
     }
 
     if (update.stage === "error") {
-      if (isCurrentActive) {
-        if (update.fields) setFields(update.fields);
-        if (update.exercisePlan) setExercisePlan(update.exercisePlan);
-        setExportError(update.message);
-      }
-      setSessionsById((prev) => {
-        const existing = prev[update.caseId] ?? sessionsByIdRef.current[update.caseId];
+      const nextFields = update.fields
+        ? update.fields.map((f) => ({
+            ...f,
+            ...(f.suggestedOptions ? { suggestedOptions: [...f.suggestedOptions] } : {}),
+          }))
+        : undefined;
+      const nextPlan = update.exercisePlan
+        ? {
+            fileName: update.exercisePlan.fileName,
+            items: update.exercisePlan.items.map((it) => ({ ...it })),
+          }
+        : undefined;
+
+      commitSessions((prev) => {
+        const existing = prev[update.caseId];
         if (!existing) return prev;
         const updatedSession: CaseSession = {
           ...existing,
-          fields: update.fields ?? existing.fields,
-          exercisePlan: update.exercisePlan ?? existing.exercisePlan,
+          fields: nextFields ?? existing.fields,
+          exercisePlan: nextPlan ?? existing.exercisePlan,
           exportError: update.message,
           batchStage: "error",
           batchMessage: update.message,
+          lastRunToken: update.runToken,
         };
-        sessionsByIdRef.current = { ...sessionsByIdRef.current, [update.caseId]: updatedSession };
         return { ...prev, [update.caseId]: updatedSession };
       });
+      if (isCurrentActive) {
+        if (nextFields) setFields(nextFields);
+        if (nextPlan) setExercisePlan(nextPlan);
+        setExportError(update.message);
+      }
       return;
     }
 
     // Intermediate stage: queued / loading / drafting / planning
-    setSessionsById((prev) => {
-      const existing = prev[update.caseId] ?? sessionsByIdRef.current[update.caseId];
+    commitSessions((prev) => {
+      const existing = prev[update.caseId];
       if (!existing) return prev;
       const updatedSession: CaseSession = {
         ...existing,
         batchStage: update.stage as BatchJobStage,
         batchMessage: update.message,
+        lastRunToken: update.runToken,
       };
-      sessionsByIdRef.current = { ...sessionsByIdRef.current, [update.caseId]: updatedSession };
       return { ...prev, [update.caseId]: updatedSession };
     });
+  }
+
+  function handleCancelBatchAi() {
+    abortAllCaseAiRuns();
+    commitSessions((prev) => {
+      let changed = false;
+      const next: Record<string, CaseSession> = { ...prev };
+      for (const [id, sess] of Object.entries(prev)) {
+        if (
+          sess.batchStage === "queued" ||
+          sess.batchStage === "loading" ||
+          sess.batchStage === "drafting" ||
+          sess.batchStage === "planning"
+        ) {
+          next[id] = { ...sess, batchStage: "idle", batchMessage: "已取消生成" };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    batchControllerRef.current = null;
+    setBatchRunning(false);
+    showCopiedHint("已停止進行中的 AI 生成請求");
   }
 
   async function enqueueAndRunBatchCases(casesToRun: CaseSession[]) {
@@ -1666,23 +2021,32 @@ export function Workspace() {
 
     // Save latest active snapshot before running
     const snapshot = captureActiveSessionSnapshot();
-    sessionsByIdRef.current = { ...sessionsByIdRef.current, [snapshot.id]: snapshot };
-    setSessionsById((prev) => ({ ...prev, [snapshot.id]: snapshot }));
+    commitSessions((prev) => ({ ...prev, [snapshot.id]: snapshot }));
+
+    const isolatedCasesToRun = casesToRun.map((c) => cloneCaseSessionSnapshot(c));
 
     if (!status?.aiReady) {
-      const promptText = buildClipboardPromptForCases(casesToRun, labels);
+      const promptText = buildClipboardPromptForCases(isolatedCasesToRun, labels);
       try {
         await navigator.clipboard.writeText(promptText);
-        showCopiedHint(`已複製 ${casesToRun.length} 個個案的 AI 提示詞到剪貼簿`);
+        showCopiedHint(`已複製 ${isolatedCasesToRun.length} 個個案的 AI 提示詞到剪貼簿`);
       } catch {
         setExportError("未能自動寫入剪貼簿，請設定 API Key 以啟用自動 AI 生成");
       }
       return;
     }
 
+    // Abort any single-case run colliding with the batch cases being started
+    for (const item of isolatedCasesToRun) {
+      const existingGuard = caseRunGuardsRef.current.get(item.id);
+      if (existingGuard && !batchControllerRef.current?.getActiveGuard(item.id)) {
+        abortCaseAiRun(item.id);
+      }
+    }
+
     // If a batch controller is already active, dynamically append these cases into the live worker pool!
     if (batchControllerRef.current?.isRunning()) {
-      batchControllerRef.current.enqueueCases(casesToRun);
+      batchControllerRef.current.enqueueCases(isolatedCasesToRun);
       return;
     }
 
@@ -1694,21 +2058,44 @@ export function Workspace() {
       concurrency: DEFAULT_BATCH_CONCURRENCY,
       draftImpl: staticMode ? requestClientDraft : undefined,
       exercisePlanImpl: staticMode ? requestClientExercisePlan : undefined,
-      resolveLatestCase: (caseId, fallback) => {
-        if (activeCaseIdRef.current === caseId) {
-          return sessionsByIdRef.current[caseId] ?? fallback;
+      onCaseRunIssued: (guard) => {
+        caseRunGuardsRef.current.set(guard.caseId, guard);
+        updateSessionById(guard.caseId, (existing) => ({
+          ...existing,
+          lastRunToken: guard.runToken,
+          patientIdentityHash: guard.patientIdentityHash,
+        }));
+      },
+      resolveLatestCase: (caseId) => {
+        if (!selectedCaseIdsRef.current.includes(caseId) && activeCaseIdRef.current !== caseId) {
+          return null;
         }
-        return sessionsByIdRef.current[caseId] ?? fallback;
+        if (activeCaseIdRef.current === caseId) {
+          return cloneCaseSessionSnapshot(captureActiveSessionSnapshot());
+        }
+        const stored = sessionsByIdRef.current[caseId];
+        return stored ? cloneCaseSessionSnapshot(stored) : null;
       },
       onProgress: (prog) => setBatchProgress(prog),
       onCaseUpdate: applyBatchCaseStageUpdate,
     });
 
     batchControllerRef.current = controller;
-    controller.enqueueCases(casesToRun);
+    controller.enqueueCases(isolatedCasesToRun);
 
     try {
       await controller.waitForIdle();
+      // Post-batch Cross-Patient Leak Check across all selected cases
+      const latestSelected = resolveSelectedCaseSessions();
+      const leaks = detectCrossPatientLeaks(latestSelected);
+      if (leaks.length > 0) {
+        setLeakOverrideAck(false);
+        setBatchValidationIssues(validateBatchCasesBeforeExport(latestSelected));
+        setBatchValidationOpen(true);
+        setExportError(
+          `防串味警示：偵測到 ${leaks.length} 處疑似跨病人姓名／編號殘留，請立即核對！`,
+        );
+      }
     } finally {
       if (batchControllerRef.current === controller) {
         batchControllerRef.current = null;
@@ -1733,13 +2120,14 @@ export function Workspace() {
   }
 
   async function handleRetrySingleCaseAi(caseId: string) {
+    abortCaseAiRun(caseId);
     const snapshot = captureActiveSessionSnapshot();
     const session =
       caseId === snapshot.id
         ? snapshot
-        : sessionsByIdRef.current[caseId] ?? sessionsById[caseId];
+        : sessionsByIdRef.current[caseId];
     if (!session) return;
-    await enqueueAndRunBatchCases([session]);
+    await enqueueAndRunBatchCases([cloneCaseSessionSnapshot(session)]);
   }
 
   function initiateBatchZipDownload() {
@@ -1747,14 +2135,18 @@ export function Workspace() {
     if (targetCases.length === 0) return;
     const issues = validateBatchCasesBeforeExport(targetCases);
     if (issues.length > 0) {
+      setLeakOverrideAck(false);
       setBatchValidationIssues(issues);
       setBatchValidationOpen(true);
       return;
     }
-    void executeBatchZipDownload(targetCases);
+    void executeBatchZipDownload(targetCases, false);
   }
 
-  async function executeBatchZipDownload(casesInput?: CaseSession[]) {
+  async function executeBatchZipDownload(
+    casesInput?: CaseSession[],
+    allowCrossPatientLeaksOverride = false,
+  ) {
     const targetCases = casesInput ?? resolveSelectedCaseSessions();
     if (targetCases.length === 0) return;
     setBatchValidationOpen(false);
@@ -1769,6 +2161,7 @@ export function Workspace() {
         premorbidSpelling: status?.config.premorbidSpelling,
         staffSignature: status?.config.staffSignature,
         acknowledgeConflicts: true,
+        allowCrossPatientLeaks: allowCrossPatientLeaksOverride,
         concurrency: 4,
         exportCaseImpl: staticMode ? requestClientExport : undefined,
       });
@@ -1786,7 +2179,8 @@ export function Workspace() {
         if (exportedSet.has(activeCaseIdRef.current)) {
           setDirty(false);
         }
-        setSessionsById((prev) => {
+        const exportedAt = Date.now();
+        commitSessions((prev) => {
           const next = { ...prev };
           for (const id of result.exportedCaseIds) {
             const item = next[id];
@@ -1795,7 +2189,7 @@ export function Workspace() {
                 ...item,
                 dirty: false,
                 batchStage: "exported",
-                exportedAt: Date.now(),
+                exportedAt,
               };
             }
           }
@@ -1820,6 +2214,14 @@ export function Workspace() {
   async function handleCopyAllProgressNotes() {
     const targetCases = resolveSelectedCaseSessions();
     if (targetCases.length === 0) return;
+    const leaks = detectCrossPatientLeaks(targetCases);
+    if (leaks.length > 0) {
+      setLeakOverrideAck(false);
+      setBatchValidationIssues(validateBatchCasesBeforeExport(targetCases));
+      setBatchValidationOpen(true);
+      setExportError("防串味攔截：偵測到疑似跨病人姓名／編號殘留，請先核對修正後再複製全部 Progress！");
+      return;
+    }
     const text = buildCombinedProgressNotesText(targetCases, {
       premorbidSpelling: status?.config.premorbidSpelling,
       staffSignature: status?.config.staffSignature,
@@ -1920,6 +2322,33 @@ export function Workspace() {
   const activeField = fields.find((field) => field.label === activeLabel);
   const resolvedEntries = Object.entries(resolvedHistory);
 
+  const boundCaseId = activeCaseId;
+  const isBoundActiveCase = () => activeCaseIdRef.current === boundCaseId;
+
+  const liveCrossPatientLeaks = useMemo(
+    () => detectCrossPatientLeaks(selectedCaseSessions),
+    [selectedCaseSessions],
+  );
+  const hasValidationLeaks = useMemo(
+    () => batchValidationIssues.some((issue) => (issue.crossPatientLeaks?.length ?? 0) > 0),
+    [batchValidationIssues],
+  );
+
+  const activeQueueIndex = selectedCaseIds.indexOf(activeCaseId);
+  const activeSlotTheme =
+    EDITOR_SLOT_THEMES[(activeQueueIndex >= 0 ? activeQueueIndex : 0) % EDITOR_SLOT_THEMES.length]!;
+  const cleanActivePatientName = sanitizePatientNameOnly(facts.name);
+  const activeIdentityHeadline =
+    facts.caseNumber.trim() && cleanActivePatientName
+      ? `${facts.caseNumber.trim()} · ${cleanActivePatientName}`
+      : cleanActivePatientName ||
+        facts.caseNumber.trim() ||
+        (titleRaw.trim() ? titleRaw.trim().slice(0, 24) : "未填編號／姓名（空白個案）");
+  const activeSessionSummary = useMemo(() => {
+    const activeObj = selectedCaseSessions.find((s) => s.id === activeCaseId);
+    return activeObj ? summariseCaseStatus(activeObj) : null;
+  }, [selectedCaseSessions, activeCaseId]);
+
   return (
     <main className="flex h-dvh flex-col bg-background text-foreground">
       <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -2003,10 +2432,36 @@ export function Workspace() {
         onClearSelection={clearMultiSelection}
         onRunBatchAi={() => void handleRunBatchAi()}
         onRunPendingBatchAi={() => void handleRunPendingBatchAi()}
+        onCancelBatchAi={handleCancelBatchAi}
         onRetryCaseAi={(caseId) => void handleRetrySingleCaseAi(caseId)}
         onDownloadBatchZip={initiateBatchZipDownload}
         onCopyAllProgress={() => void handleCopyAllProgressNotes()}
       />
+
+      {liveCrossPatientLeaks.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-300 bg-rose-50 px-3 py-1.5 text-xs text-rose-950">
+          <span className="inline-flex items-center gap-1.5 font-semibold">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-rose-700" />
+            防串味警示：偵測到 {liveCrossPatientLeaks.length} 處疑似跨病人姓名／編號殘留（
+            {liveCrossPatientLeaks[0]?.caseTitle}：{liveCrossPatientLeaks[0]?.message}）
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 border-rose-400 bg-white px-2 text-xs font-medium text-rose-900 hover:bg-rose-100"
+            onClick={() => {
+              const first = liveCrossPatientLeaks[0];
+              if (!first) return;
+              const target =
+                selectedCaseSessions.find((item) => item.id === first.caseId) ??
+                sessionsByIdRef.current[first.caseId];
+              if (target) switchToCaseSession(target);
+            }}
+          >
+            跳至該個案核對修正
+          </Button>
+        </div>
+      ) : null}
 
       {loadError ? <p className="bg-red-100 px-3 py-1 text-sm text-destructive">{loadError}</p> : null}
 
@@ -2092,7 +2547,7 @@ export function Workspace() {
                     variant="outline"
                     className="h-6 px-2 text-[11px] text-muted-foreground"
                     onClick={clearMultiSelection}
-                    disabled={batchRunning}
+                    disabled={batchZipping}
                   >
                     清空多選 ({selectedCaseIds.length})
                   </Button>
@@ -2184,12 +2639,13 @@ export function Workspace() {
               </span>
               <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
-            <div className="mt-2 space-y-1.5 border-t border-border pt-2">
+            <div key={`note-${activeCaseId}`} className="mt-2 space-y-1.5 border-t border-border pt-2">
               <Input
                 className="h-7 text-xs"
                 placeholder="貼上日曆標題（如已從日曆揀選可留空）"
                 value={titleRaw}
                 onChange={(event) => {
+                  if (!isBoundActiveCase()) return;
                   const val = event.target.value;
                   setTitleRaw(val);
                   applyTitle(touch(val));
@@ -2203,6 +2659,7 @@ export function Workspace() {
                 placeholder="會診說明／今日補充診症重點"
                 value={note}
                 onChange={(event) => {
+                  if (!isBoundActiveCase()) return;
                   const val = event.target.value;
                   setNote(touch(val));
                   if (isHbtRefused(val) && (exercisePlan?.items.length ?? 0) === 0) {
@@ -2237,7 +2694,10 @@ export function Workspace() {
                 <button
                   className="rounded border border-border bg-muted/30 px-1.5 py-0.5 text-[11px] hover:bg-muted"
                   type="button"
-                  onClick={() => setFacts(touch({ ...facts, side: nextInCycle(SIDE_CYCLE, facts.side) }))}
+                  onClick={() => {
+                    if (!isBoundActiveCase()) return;
+                    setFacts((current) => touch({ ...current, side: nextInCycle(SIDE_CYCLE, current.side) }));
+                  }}
                   title="點擊切換患側"
                 >
                   患側:{facts.side}
@@ -2245,9 +2705,12 @@ export function Workspace() {
                 <button
                   className="rounded border border-border bg-muted/30 px-1.5 py-0.5 text-[11px] hover:bg-muted"
                   type="button"
-                  onClick={() =>
-                    setFacts(touch({ ...facts, weightBearing: nextInCycle(WEIGHT_CYCLE, facts.weightBearing) }))
-                  }
+                  onClick={() => {
+                    if (!isBoundActiveCase()) return;
+                    setFacts((current) =>
+                      touch({ ...current, weightBearing: nextInCycle(WEIGHT_CYCLE, current.weightBearing) }),
+                    );
+                  }}
                   title="點擊切換負重"
                 >
                   負重:{facts.weightBearing}
@@ -2263,41 +2726,67 @@ export function Workspace() {
             </div>
 
             {factsOpen || uncertain.length > 0 ? (
-              <div className="mt-2 border-t border-border pt-2">
+              <div key={`facts-${activeCaseId}`} className="mt-2 border-t border-border pt-2">
                 <div className="grid grid-cols-2 gap-1">
                   <Field
                     label="機構"
                     uncertain={uncertain.includes("機構")}
                     value={facts.orgCode}
-                    onChange={(value) => setFacts(touch({ ...facts, orgCode: value }))}
+                    onChange={(value) => {
+                      if (!isBoundActiveCase()) return;
+                      setFacts((current) => touch({ ...current, orgCode: value }));
+                    }}
                   />
                   <Field
                     label="類別"
                     uncertain={uncertain.includes("類別")}
                     value={facts.categoryLetter}
-                    onChange={(value) => setFacts(touch({ ...facts, categoryLetter: value }))}
+                    onChange={(value) => {
+                      if (!isBoundActiveCase()) return;
+                      setFacts((current) => touch({ ...current, categoryLetter: value }));
+                    }}
                   />
                   <Field
                     label="編號"
                     uncertain={uncertain.includes("編號")}
                     value={facts.caseNumber}
-                    onChange={(value) => setFacts(touch({ ...facts, caseNumber: value }))}
+                    onChange={(value) => {
+                      if (!isBoundActiveCase()) return;
+                      setFacts((current) => {
+                        const next = { ...current, caseNumber: value };
+                        factsRef.current = next;
+                        return touch(next);
+                      });
+                    }}
                   />
                   <Field
                     label="姓名"
                     uncertain={uncertain.includes("姓名")}
                     value={facts.name}
-                    onChange={(value) => setFacts(touch({ ...facts, name: value }))}
+                    onChange={(value) => {
+                      if (!isBoundActiveCase()) return;
+                      setFacts((current) => {
+                        const next = { ...current, name: value };
+                        factsRef.current = next;
+                        return touch(next);
+                      });
+                    }}
                   />
                   <Field
                     label="日期"
                     value={facts.date}
-                    onChange={(value) => setFacts(touch({ ...facts, date: value }))}
+                    onChange={(value) => {
+                      if (!isBoundActiveCase()) return;
+                      setFacts((current) => touch({ ...current, date: value }));
+                    }}
                   />
                   <Field
                     label="協助"
                     value={facts.assistance}
-                    onChange={(value) => setFacts(touch({ ...facts, assistance: value }))}
+                    onChange={(value) => {
+                      if (!isBoundActiveCase()) return;
+                      setFacts((current) => touch({ ...current, assistance: value }));
+                    }}
                   />
                 </div>
                 <label className="mt-1 block text-xs text-muted-foreground">
@@ -2305,7 +2794,11 @@ export function Workspace() {
                   <Input
                     className={uncertain.includes("地址") ? "bg-amber-100" : ""}
                     value={facts.address}
-                    onChange={(event) => setFacts(touch({ ...facts, address: event.target.value }))}
+                    onChange={(event) => {
+                      if (!isBoundActiveCase()) return;
+                      const val = event.target.value;
+                      setFacts((current) => touch({ ...current, address: val }));
+                    }}
                   />
                 </label>
                 <div className="mt-1 grid grid-cols-2 gap-1">
@@ -2313,14 +2806,22 @@ export function Workspace() {
                     主要診斷
                     <Input
                       value={facts.diagnosis}
-                      onChange={(event) => setFacts(touch({ ...facts, diagnosis: event.target.value }))}
+                      onChange={(event) => {
+                        if (!isBoundActiveCase()) return;
+                        const val = event.target.value;
+                        setFacts((current) => touch({ ...current, diagnosis: val }));
+                      }}
                     />
                   </label>
                   <label className="text-xs">
                     手術日期
                     <Input
                       value={facts.surgeryDate}
-                      onChange={(event) => setFacts(touch({ ...facts, surgeryDate: event.target.value }))}
+                      onChange={(event) => {
+                        if (!isBoundActiveCase()) return;
+                        const val = event.target.value;
+                        setFacts((current) => touch({ ...current, surgeryDate: val }));
+                      }}
                     />
                   </label>
                 </div>
@@ -2328,7 +2829,11 @@ export function Workspace() {
                   禁忌／紅旗
                   <Input
                     value={facts.contraindications}
-                    onChange={(event) => setFacts(touch({ ...facts, contraindications: event.target.value }))}
+                    onChange={(event) => {
+                      if (!isBoundActiveCase()) return;
+                      const val = event.target.value;
+                      setFacts((current) => touch({ ...current, contraindications: val }));
+                    }}
                   />
                 </label>
               </div>
@@ -2336,7 +2841,47 @@ export function Workspace() {
           </div>
         </section>
 
-        <section className="min-w-0 space-y-2">
+        <section key={`editor-${activeCaseId}`} className="min-w-0 space-y-2">
+          {/* Sticky Active Patient Identity Guard Rail */}
+          <div
+            className={cn(
+              "sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs shadow-2xs backdrop-blur-xs",
+              activeSlotTheme.bar,
+            )}
+          >
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none",
+                activeSlotTheme.pill,
+              )}
+            >
+              <UserCheck className="h-3 w-3" />
+              {activeQueueIndex >= 0
+                ? `個案 ${activeQueueIndex + 1}/${selectedCaseIds.length}`
+                : "單案編輯"}
+            </span>
+            <span className="font-semibold">
+              目前編輯中：<strong className="text-sm font-bold">{activeIdentityHeadline}</strong>
+            </span>
+            <span className="text-[11px] opacity-80">
+              {facts.date ? `日期：${facts.date}` : ""}
+              {facts.diagnosis ? ` · 診斷：${facts.diagnosis}` : ""}
+              {facts.side !== "未指定" ? ` · 患側：${facts.side}` : ""}
+              {facts.weightBearing !== "未指定" ? ` · 負重：${facts.weightBearing}` : ""}
+            </span>
+            <div className="ml-auto flex items-center gap-1.5">
+              {busy ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-medium text-sky-900">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  {busy}
+                </span>
+              ) : activeSessionSummary ? (
+                <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-medium">
+                  {activeSessionSummary.label}
+                </span>
+              ) : null}
+            </div>
+          </div>
           {/* Progress Note Section with MC + Free Text */}
           <div className="rounded-md border border-border bg-card p-2">
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
@@ -3053,9 +3598,10 @@ export function Workspace() {
                               value={field.content}
                               onClose={() => setStrokePowerOpenCaseId(null)}
                               onChange={(nextVal) => {
-                                setFields(
+                                if (!isBoundActiveCase()) return;
+                                setFields((current) =>
                                   touch(
-                                    fields.map((item) =>
+                                    current.map((item) =>
                                       item.label === field.label ? { ...item, content: nextVal } : item,
                                     ),
                                   ),
@@ -3071,13 +3617,22 @@ export function Workspace() {
                             className="min-h-[4.5rem] bg-white font-mono text-xs leading-snug"
                             placeholder="點選上方 MC 選項，或開啟中風 6-Joint 選單輸入…"
                             value={field.content}
-                            onFocus={() => setActiveLabel(field.label)}
-                            onBlur={() => setFields((current) => applyClinicalCommonSense(current, { preserveDirectParents: true }))}
+                            onFocus={() => {
+                              if (!isBoundActiveCase()) return;
+                              setActiveLabel(field.label);
+                            }}
+                            onBlur={() => {
+                              if (!isBoundActiveCase()) return;
+                              setFields((current) =>
+                                applyClinicalCommonSense(current, { preserveDirectParents: true }),
+                              );
+                            }}
                             onChange={(event) => {
+                              if (!isBoundActiveCase()) return;
                               const val = event.target.value;
-                              setFields(
+                              setFields((current) =>
                                 touch(
-                                  fields.map((item) =>
+                                  current.map((item) =>
                                     item.label === field.label ? { ...item, content: val } : item,
                                   ),
                                 ),
@@ -3089,19 +3644,30 @@ export function Workspace() {
                             className="h-7 bg-white text-xs"
                             placeholder={showChips ? "點選上方 MC 選項，或直接打字輸入…" : "直接打字輸入…"}
                             value={field.content}
-                            onFocus={() => setActiveLabel(field.label)}
-                            onBlur={() => setFields((current) => applyClinicalCommonSense(current, { preserveDirectParents: true }))}
+                            onFocus={() => {
+                              if (!isBoundActiveCase()) return;
+                              setActiveLabel(field.label);
+                            }}
+                            onBlur={() => {
+                              if (!isBoundActiveCase()) return;
+                              setFields((current) =>
+                                applyClinicalCommonSense(current, { preserveDirectParents: true }),
+                              );
+                            }}
                             onChange={(event) => {
+                              if (!isBoundActiveCase()) return;
                               const val = event.target.value;
                               if (isMxField && isHbtRefused(val)) {
                                 setGalleryOpen(false);
-                                if ((exercisePlan?.items.length ?? 0) === 0) {
-                                  setExercisePlan({ fileName: "assembled", items: [] });
-                                }
+                                setExercisePlan((currentPlan) =>
+                                  (currentPlan?.items.length ?? 0) === 0
+                                    ? { fileName: "assembled", items: [] }
+                                    : currentPlan,
+                                );
                               }
-                              setFields(
+                              setFields((current) =>
                                 touch(
-                                  fields.map((item) =>
+                                  current.map((item) =>
                                     item.label === field.label ? { ...item, content: val } : item,
                                   ),
                                 ),
@@ -3140,13 +3706,18 @@ export function Workspace() {
                             manualScores={emsManualScores}
                             clearedKeys={emsClearedKeys}
                             customTotal={emsCustomTotal}
-                            onFocusEms={() => setActiveLabel("EMS")}
+                            onFocusEms={() => {
+                              if (!isBoundActiveCase()) return;
+                              setActiveLabel("EMS");
+                            }}
                             onStateChange={(nextEmsState: EmsScorerPerCaseState) => {
+                              if (!isBoundActiveCase()) return;
                               setEmsManualScores(nextEmsState.manualScores);
                               setEmsClearedKeys(nextEmsState.clearedKeys);
                               setEmsCustomTotal(nextEmsState.customTotal);
                             }}
-                            onChange={(nextVal) =>
+                            onChange={(nextVal) => {
+                              if (!isBoundActiveCase()) return;
                               setFields((current) => {
                                 const hasEms = current.some((item) => item.label.trim().toLowerCase() === "ems");
                                 const updated = hasEms
@@ -3160,8 +3731,8 @@ export function Workspace() {
                                       { label: "EMS", content: nextVal, evidenceSnippet: "" },
                                     ]);
                                 return touch(updated);
-                              })
-                            }
+                              });
+                            }}
                           />
                         </div>
                       ) : null}
@@ -3809,55 +4380,101 @@ export function Workspace() {
       </footer>
 
       <Dialog open={batchValidationOpen} onOpenChange={setBatchValidationOpen}>
-        <DialogContent title="部分已選個案尚有 [待確認] 或未填項目">
+        <DialogContent
+          title={
+            hasValidationLeaks
+              ? "防串味攔截：偵測到疑似跨病人姓名／編號殘留"
+              : "部分已選個案尚有 [待確認] 或未填項目"
+          }
+        >
           <p className="text-xs text-muted-foreground">
-            你可以直接點擊下方個案跳轉核對，或者按「照常打包下載」先行匯出全部 {selectedCaseSessions.length} 個個案成品：
+            {hasValidationLeaks
+              ? "系統自動掃描發現以下個案的內容混入佇列中其他病人的姓名或編號。強烈建議先跳至該個案核對修正："
+              : `你可以直接點擊下方個案跳轉核對，或者按「照常打包下載」先行匯出全部 ${selectedCaseSessions.length} 個個案成品：`}
           </p>
-          <ul className="mt-2 max-h-56 space-y-1.5 overflow-auto text-xs">
-            {batchValidationIssues.map((issue) => (
-              <li
-                key={issue.caseId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50/70 p-2"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-amber-950">{issue.caseTitle}</p>
-                  <p className="mt-0.5 text-amber-900">
-                    {issue.emptyCase
-                      ? "尚未生成或填寫任何 Progress 欄位"
-                      : [
-                          issue.missingEms ? "尚未填寫 EMS 分數（大部分個案均需填寫）" : "",
-                          issue.unresolvedPlaceholders.length > 0
-                            ? `待確認：${issue.unresolvedPlaceholders.join("、")}`
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join("；")}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    const target =
-                      selectedCaseSessions.find((item) => item.id === issue.caseId) ?? sessionsById[issue.caseId];
-                    setBatchValidationOpen(false);
-                    if (target) switchToCaseSession(target);
-                  }}
+          <ul className="mt-2 max-h-60 space-y-1.5 overflow-auto text-xs">
+            {batchValidationIssues.map((issue) => {
+              const hasLeak = (issue.crossPatientLeaks?.length ?? 0) > 0;
+              return (
+                <li
+                  key={issue.caseId}
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-2 rounded border p-2",
+                    hasLeak
+                      ? "border-rose-400 bg-rose-50/90"
+                      : "border-amber-300 bg-amber-50/70",
+                  )}
                 >
-                  跳至此個案修正
-                </Button>
-              </li>
-            ))}
+                  <div className="min-w-0 flex-1">
+                    <p className={cn("font-semibold", hasLeak ? "text-rose-950" : "text-amber-950")}>
+                      {hasLeak ? "⚠️ " : ""}
+                      {issue.caseTitle}
+                    </p>
+                    {hasLeak ? (
+                      <ul className="mt-0.5 list-inside list-disc space-y-0.5 font-medium text-rose-900">
+                        {issue.crossPatientLeaks!.map((msg) => (
+                          <li key={msg}>{msg}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {issue.emptyCase || issue.missingEms || issue.unresolvedPlaceholders.length > 0 ? (
+                      <p className="mt-0.5 text-amber-900">
+                        {issue.emptyCase
+                          ? "尚未生成或填寫任何 Progress 欄位"
+                          : [
+                              issue.missingEms ? "尚未填寫 EMS 分數（大部分個案均需填寫）" : "",
+                              issue.unresolvedPlaceholders.length > 0
+                                ? `待確認：${issue.unresolvedPlaceholders.join("、")}`
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join("；")}
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target =
+                        selectedCaseSessions.find((item) => item.id === issue.caseId) ??
+                        sessionsByIdRef.current[issue.caseId];
+                      setBatchValidationOpen(false);
+                      if (target) switchToCaseSession(target);
+                    }}
+                  >
+                    跳至此個案修正
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
+          {hasValidationLeaks ? (
+            <label className="mt-2.5 flex cursor-pointer items-center gap-2 rounded border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-950">
+              <input
+                type="checkbox"
+                checked={leakOverrideAck}
+                onChange={(e) => setLeakOverrideAck(e.target.checked)}
+                className="h-3.5 w-3.5 accent-rose-700"
+              />
+              我已逐一核對上述提示並非資料串味，確認強制匯出
+            </label>
+          ) : null}
           <div className="mt-3 flex justify-end gap-2">
             <Button variant="outline" onClick={() => setBatchValidationOpen(false)}>
               先返回核對
             </Button>
             <Button
-              onClick={() => void executeBatchZipDownload()}
-              className="bg-emerald-600 text-white hover:bg-emerald-700"
+              disabled={hasValidationLeaks && !leakOverrideAck}
+              onClick={() => void executeBatchZipDownload(undefined, hasValidationLeaks && leakOverrideAck)}
+              className={cn(
+                "text-white",
+                hasValidationLeaks
+                  ? "bg-rose-700 hover:bg-rose-800"
+                  : "bg-emerald-600 hover:bg-emerald-700",
+              )}
             >
-              照常打包下載 (.zip)
+              {hasValidationLeaks ? "強制打包下載 (.zip)" : "照常打包下載 (.zip)"}
             </Button>
           </div>
         </DialogContent>

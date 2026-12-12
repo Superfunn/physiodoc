@@ -70,6 +70,8 @@ export type CaseSession = {
   batchMessage?: string;
   aiGeneratedAt?: number;
   exportedAt?: number;
+  patientIdentityHash?: string;
+  lastRunToken?: string;
 };
 
 export type CaseStatusSummary = {
@@ -83,8 +85,135 @@ export type CaseStatusSummary = {
   hbtRefused: boolean;
 };
 
-export function eventSessionKey(event: Pick<CalendarListItem, "uid" | "start">): string {
-  return `evt:${event.uid}:${event.start}`;
+export function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function normalizeIdentityCaseNumber(raw?: string): string {
+  return (raw ?? "").trim().toUpperCase();
+}
+
+export function normalizeIdentityPatientName(raw?: string): string {
+  return sanitizePatientNameOnly(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+export function computePatientIdentityHash(input: {
+  caseNumber?: string;
+  name?: string;
+  titleRaw?: string;
+}): string {
+  const caseNo = normalizeIdentityCaseNumber(input.caseNumber);
+  const name = normalizeIdentityPatientName(input.name);
+  if (caseNo || name) {
+    return `p_${fnv1aHex(`${caseNo}|${name}`)}`;
+  }
+  const titleNorm = (input.titleRaw ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (titleNorm) {
+    return `t_${fnv1aHex(titleNorm)}`;
+  }
+  return "anon";
+}
+
+export function computeSessionPatientIdentityHash(
+  session: Pick<CaseSession, "facts" | "titleRaw">,
+): string {
+  return computePatientIdentityHash({
+    caseNumber: session.facts.caseNumber,
+    name: session.facts.name,
+    titleRaw: session.titleRaw,
+  });
+}
+
+export function computeEventPatientIdentityHash(
+  event: Partial<Pick<CalendarListItem, "caseNumber" | "name" | "title">>,
+): string {
+  let caseNumber = event.caseNumber;
+  let name = event.name;
+  if (caseNumber === undefined && name === undefined && event.title?.trim()) {
+    const parsed = parseCalendarTitle(event.title);
+    caseNumber = parsed.caseNumber.value;
+    name = parsed.name.value;
+  }
+  return computePatientIdentityHash({
+    caseNumber,
+    name,
+    titleRaw: event.title,
+  });
+}
+
+export function doesSessionMatchEventIdentity(
+  session: Pick<CaseSession, "facts" | "titleRaw">,
+  event: Partial<Pick<CalendarListItem, "caseNumber" | "name" | "title">>,
+): boolean {
+  let eCaseRaw = event.caseNumber;
+  let eNameRaw = event.name;
+  if (eCaseRaw === undefined && eNameRaw === undefined && event.title?.trim()) {
+    const parsed = parseCalendarTitle(event.title);
+    eCaseRaw = parsed.caseNumber.value;
+    eNameRaw = parsed.name.value;
+  }
+  const sCase = normalizeIdentityCaseNumber(session.facts.caseNumber);
+  const eCase = normalizeIdentityCaseNumber(eCaseRaw);
+  const sName = normalizeIdentityPatientName(session.facts.name);
+  const eName = normalizeIdentityPatientName(eNameRaw);
+
+  if (sCase !== eCase) return false;
+  if (sName !== eName) return false;
+
+  if (!sCase && !sName) {
+    const sTitle = session.titleRaw.replace(/\s+/g, " ").trim().toLowerCase();
+    const eTitle = (event.title ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (sTitle && eTitle && sTitle !== eTitle) return false;
+  }
+  return true;
+}
+
+export function cloneCaseSessionSnapshot(session: CaseSession): CaseSession {
+  const clonedHistory: ResolvedHistoryMap = {};
+  for (const [key, entry] of Object.entries(session.resolvedHistory ?? {})) {
+    clonedHistory[key] = {
+      ...entry,
+      options: [...entry.options],
+    };
+  }
+  return {
+    ...session,
+    facts: { ...session.facts },
+    uncertain: [...session.uncertain],
+    fields: session.fields.map((field) => ({
+      ...field,
+      ...(field.suggestedOptions ? { suggestedOptions: [...field.suggestedOptions] } : {}),
+    })),
+    emsManualScores: session.emsManualScores ? { ...session.emsManualScores } : {},
+    emsClearedKeys: session.emsClearedKeys ? { ...session.emsClearedKeys } : {},
+    customPendingText: { ...(session.customPendingText ?? {}) },
+    resolvedHistory: clonedHistory,
+    expandedMcLabels: { ...(session.expandedMcLabels ?? {}) },
+    exercisePlan: session.exercisePlan
+      ? {
+          fileName: session.exercisePlan.fileName,
+          items: session.exercisePlan.items.map((item) => ({ ...item })),
+        }
+      : null,
+    blocks: (session.blocks ?? []).map((b) => ({ ...b })),
+    patientIdentityHash: computeSessionPatientIdentityHash(session),
+  };
+}
+
+export function eventSessionKey(
+  event: Pick<CalendarListItem, "uid" | "start"> &
+    Partial<Pick<CalendarListItem, "caseNumber" | "name" | "title">>,
+): string {
+  const fp = computeEventPatientIdentityHash(event);
+  return `evt:${event.uid}:${event.start}:${fp}`;
 }
 
 export function createManualCaseSession(params: {
@@ -140,6 +269,11 @@ export function createManualCaseSession(params: {
     exportError: "",
     blocks: [],
     batchStage: "idle",
+    patientIdentityHash: computePatientIdentityHash({
+      caseNumber: parsed?.caseNumber.value ?? "",
+      name: parsed?.name.value ?? "",
+      titleRaw: rawTitle,
+    }),
   };
 }
 
@@ -188,6 +322,7 @@ export function createCaseSessionFromEvent(params: {
     exportError: "",
     blocks: [],
     batchStage: "idle",
+    patientIdentityHash: computeEventPatientIdentityHash(event),
   };
 }
 
@@ -434,6 +569,11 @@ export function deserializeBatchState(raw: string | null | undefined): {
         emsCustomTotal: Boolean(clean.emsCustomTotal),
         exerciseRemark: typeof clean.exerciseRemark === "string" ? clean.exerciseRemark : "",
         blocks: [],
+        patientIdentityHash: computePatientIdentityHash({
+          caseNumber: clean.facts?.caseNumber,
+          name: clean.facts?.name,
+          titleRaw: clean.titleRaw,
+        }),
       };
     }
     const selectedCaseIds = Array.isArray(parsed.selectedCaseIds)

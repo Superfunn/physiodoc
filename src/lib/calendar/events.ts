@@ -48,11 +48,36 @@ export function allOccurrences(icsText: string, timeZone = "Asia/Hong_Kong"): Ca
     .sort((left, right) => left.start.getTime() - right.start.getTime());
 }
 
+function shortEventFingerprint(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function resolveOccurrenceUid(
+  rawUid: string | undefined,
+  isoDate: string,
+  start: Date,
+  title: string,
+  fallbackCounts: Map<string, number>,
+): string {
+  const trimmed = (rawUid ?? "").trim();
+  if (trimmed) return trimmed;
+  const fp = shortEventFingerprint(`${isoDate}|${start.toISOString()}|${title.trim()}`);
+  const count = (fallbackCounts.get(fp) ?? 0) + 1;
+  fallbackCounts.set(fp, count);
+  return count === 1 ? `ics-${isoDate}-${fp}` : `ics-${isoDate}-${fp}-${count}`;
+}
+
 export function eventsOnDate(icsText: string, isoDate: string, timeZone = "Asia/Hong_Kong"): CalendarOccurrence[] {
   if (isTasksJson(icsText)) return tasksOnDate(icsText, isoDate);
   const { start, end } = dayBounds(isoDate, timeZone);
   const parsed = parseICS(icsText);
   const occurrences: CalendarOccurrence[] = [];
+  const fallbackCounts = new Map<string, number>();
 
   for (const component of Object.values(parsed)) {
     if (!component || component.type !== "VEVENT") continue;
@@ -68,10 +93,11 @@ export function eventsOnDate(icsText: string, isoDate: string, timeZone = "Asia/
       });
       for (const instance of instances) {
         if (localDateKey(instance.start, timeZone) !== isoDate) continue;
+        const title = parameterText(instance.summary);
         occurrences.push({
-          uid: event.uid ?? "",
+          uid: resolveOccurrenceUid(event.uid, isoDate, instance.start, title, fallbackCounts),
           start: instance.start,
-          title: parameterText(instance.summary),
+          title,
           description: parameterText(instance.event.description),
         });
       }
@@ -79,10 +105,11 @@ export function eventsOnDate(icsText: string, isoDate: string, timeZone = "Asia/
     }
 
     if (event.start && localDateKey(event.start, timeZone) === isoDate) {
+      const title = parameterText(event.summary);
       occurrences.push({
-        uid: event.uid ?? "",
+        uid: resolveOccurrenceUid(event.uid, isoDate, event.start, title, fallbackCounts),
         start: event.start,
-        title: parameterText(event.summary),
+        title,
         description: parameterText(event.description),
       });
     }

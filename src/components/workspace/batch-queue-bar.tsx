@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, Check, Copy, Loader2, Play, Plus, RotateCw, Sparkles, Trash2, X } from "lucide-react";
+import { Archive, Check, Copy, Loader2, Play, Plus, RotateCw, Sparkles, Square, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -24,10 +24,20 @@ type BatchQueueBarProps = {
   onClearSelection: () => void;
   onRunBatchAi: () => void;
   onRunPendingBatchAi?: () => void;
+  onCancelBatchAi?: () => void;
   onRetryCaseAi?: (caseId: string) => void;
   onDownloadBatchZip: () => void;
   onCopyAllProgress: () => void;
 };
+
+const CASE_SLOT_BADGE_CLASSES = [
+  "bg-sky-700 text-white",
+  "bg-teal-700 text-white",
+  "bg-indigo-700 text-white",
+  "bg-amber-700 text-white",
+  "bg-rose-700 text-white",
+  "bg-purple-700 text-white",
+] as const;
 
 export function BatchQueueBar({
   selectedCases,
@@ -43,6 +53,7 @@ export function BatchQueueBar({
   onClearSelection,
   onRunBatchAi,
   onRunPendingBatchAi,
+  onCancelBatchAi,
   onRetryCaseAi,
   onDownloadBatchZip,
   onCopyAllProgress,
@@ -139,6 +150,19 @@ export function BatchQueueBar({
               : `複製 AI 提示詞 (${count} 案)`}
           </Button>
 
+          {batchRunning && onCancelBatchAi ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onCancelBatchAi}
+              className="h-7 gap-1 border-rose-300 bg-rose-50 px-2 text-xs font-medium text-rose-800 hover:bg-rose-100"
+              title="立即中止所有進行中與排隊中的 AI 生成請求"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              停止生成
+            </Button>
+          ) : null}
+
           <Button
             size="sm"
             variant="secondary"
@@ -171,9 +195,9 @@ export function BatchQueueBar({
             size="sm"
             variant="outline"
             onClick={onClearSelection}
-            disabled={batchRunning || batchZipping}
+            disabled={batchZipping}
             className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
-            title="清空多案工作列（不會刪除已下載檔案）"
+            title="清空多案工作列（如有進行中 AI 請求亦會即時取消；不會刪除已下載檔案）"
           >
             <Trash2 className="h-3 w-3" />
             清空清單
@@ -183,8 +207,9 @@ export function BatchQueueBar({
 
       {/* Case Pills / Tabs */}
       <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-        {statusItems.map(({ session, title, summary }) => {
+        {statusItems.map(({ session, index, title, summary }) => {
           const isActive = session.id === activeCaseId;
+          const slotClass = CASE_SLOT_BADGE_CLASSES[index % CASE_SLOT_BADGE_CLASSES.length];
           const badgeColors: Record<typeof summary.tone, string> = {
             neutral: "bg-slate-200/80 text-slate-700",
             info: "bg-sky-100 text-sky-900 border-sky-300",
@@ -220,6 +245,14 @@ export function BatchQueueBar({
                 onClick={() => onSelectCase(session.id)}
                 className="inline-flex items-center gap-1.5 text-left"
               >
+                <span
+                  className={cn(
+                    "inline-flex h-4 min-w-4 items-center justify-center rounded px-1 text-[10px] font-bold leading-none",
+                    slotClass,
+                  )}
+                >
+                  {index + 1}
+                </span>
                 <span className="max-w-36 truncate" title={title}>
                   {title}
                 </span>
