@@ -6,7 +6,7 @@ import { AlertTriangle, Archive, Calendar, Check, ChevronDown, ChevronUp, Folder
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
-import { EmsScorer } from "@/components/workspace/ems-scorer";
+import { EmsScorer, type EmsScorerPerCaseState } from "@/components/workspace/ems-scorer";
 import { StrokePowerPicker } from "@/components/workspace/stroke-power-picker";
 import { StaticSettingsPanel } from "@/components/workspace/static-settings-panel";
 import { Badge } from "@/components/ui/badge";
@@ -88,6 +88,11 @@ import {
   isParentFieldCoveredBySubitems,
   isSubitemCoveredByParent,
 } from "@/lib/workspace/clinical-inference";
+import {
+  applyAutoEmsToDraftFields,
+  type EmsBreakdown,
+  type EmsItemKey,
+} from "@/lib/workspace/ems";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { isStrokePowerFormat } from "@/lib/workspace/stroke-power";
 import { parsePastedProgress, type PastedField } from "@/lib/workspace/paste-progress";
@@ -135,6 +140,9 @@ function isActiveSessionEditorEqual(existing: CaseSession | undefined, next: Cas
     existing.note === next.note &&
     existing.uncertain === next.uncertain &&
     existing.fields === next.fields &&
+    existing.emsManualScores === next.emsManualScores &&
+    existing.emsClearedKeys === next.emsClearedKeys &&
+    Boolean(existing.emsCustomTotal) === Boolean(next.emsCustomTotal) &&
     existing.customHbtCount === next.customHbtCount &&
     existing.customPendingText === next.customPendingText &&
     existing.resolvedHistory === next.resolvedHistory &&
@@ -161,6 +169,9 @@ export function Workspace() {
   const [note, setNote] = useState("");
   const [uncertain, setUncertain] = useState<string[]>([]);
   const [fields, setFields] = useState<PastedField[]>([]);
+  const [emsManualScores, setEmsManualScores] = useState<EmsBreakdown>({});
+  const [emsClearedKeys, setEmsClearedKeys] = useState<Partial<Record<EmsItemKey, boolean>>>({});
+  const [emsCustomTotal, setEmsCustomTotal] = useState(false);
   const [activeLabel, setActiveLabel] = useState("");
   const [progressFilter, setProgressFilter] = useState<"all" | "pending">("all");
   const [mcDisplayMode, setMcDisplayMode] = useState<"auto" | "all" | "none">("auto");
@@ -213,7 +224,9 @@ export function Workspace() {
   const [factsOpen, setFactsOpen] = useState(false);
   const [blocks, setBlocks] = useState<Array<{ file: string; rule: string; excerpt: string }>>([]);
   const [exportError, setExportError] = useState("");
-  const [busy, setBusy] = useState("");
+  // Busy messages are tracked per case so an in-flight AI request for one patient
+  // never blocks (or mislabels) the editor after switching to another patient.
+  const [busyByCase, setBusyByCase] = useState<Record<string, string>>({});
   const [emsWarningPending, setEmsWarningPending] = useState<{ progressOnly: boolean; acknowledge: boolean } | null>(null);
   const [strokePowerOpenCaseId, setStrokePowerOpenCaseId] = useState<string | null>(null);
 
@@ -239,6 +252,44 @@ export function Workspace() {
   useEffect(() => {
     sessionsByIdRef.current = sessionsById;
   }, [sessionsById]);
+
+  const busy = busyByCase[activeCaseId] ?? "";
+
+  function setBusyFor(caseId: string, message: string) {
+    setBusyByCase((prev) => {
+      if ((prev[caseId] ?? "") === message) return prev;
+      const next = { ...prev };
+      if (message) next[caseId] = message;
+      else delete next[caseId];
+      return next;
+    });
+  }
+
+  /**
+   * Route an async result to the case that started the request.
+   * - If that case is still on screen, apply it to the live editor state.
+   * - If the user switched to another patient meanwhile, patch only the stored session
+   *   of the original case (never the patient currently on screen).
+   * - If the case was removed / reset in the meantime, drop the result.
+   */
+  function writeCaseResult(targetCaseId: string, patch: Partial<CaseSession>, applyToEditor: () => void) {
+    if (activeCaseIdRef.current === targetCaseId) {
+      applyToEditor();
+      return;
+    }
+    const existing = sessionsByIdRef.current[targetCaseId];
+    if (!existing) return;
+    const merged: CaseSession = { ...existing, ...patch, id: targetCaseId };
+    sessionsByIdRef.current = { ...sessionsByIdRef.current, [targetCaseId]: merged };
+    setSessionsById((prev) => ({
+      ...prev,
+      [targetCaseId]: { ...(prev[targetCaseId] ?? existing), ...patch, id: targetCaseId },
+    }));
+  }
+
+  function isCaseStillPresent(caseId: string): boolean {
+    return activeCaseIdRef.current === caseId || Boolean(sessionsByIdRef.current[caseId]);
+  }
 
   useEffect(() => {
     const today = todayInHongKong();
@@ -527,6 +578,9 @@ export function Workspace() {
       note,
       uncertain,
       fields,
+      emsManualScores,
+      emsClearedKeys,
+      emsCustomTotal,
       customHbtCount,
       customPendingText,
       resolvedHistory,
@@ -559,6 +613,9 @@ export function Workspace() {
         ? session.fields
         : fallbackLabels.map((label) => ({ label, content: "", evidenceSnippet: "" }));
     setFields(syncedFields);
+    setEmsManualScores(session.emsManualScores ?? {});
+    setEmsClearedKeys(session.emsClearedKeys ?? {});
+    setEmsCustomTotal(Boolean(session.emsCustomTotal));
     setTitleRaw(session.titleRaw);
     setNote(session.note);
     setUncertain(session.uncertain);
@@ -602,6 +659,9 @@ export function Workspace() {
         note,
         uncertain,
         fields,
+        emsManualScores,
+        emsClearedKeys,
+        emsCustomTotal,
         customHbtCount,
         customPendingText,
         resolvedHistory,
@@ -635,6 +695,9 @@ export function Workspace() {
     note,
     uncertain,
     fields,
+    emsManualScores,
+    emsClearedKeys,
+    emsCustomTotal,
     customHbtCount,
     customPendingText,
     resolvedHistory,
@@ -940,10 +1003,20 @@ export function Workspace() {
 
   async function generateDraft() {
     if (!status?.aiReady) return;
+    // Lock the target case: every result of this request belongs to THIS case only,
+    // even if the clinician switches to another patient while the AI is still working.
+    const targetCaseId = activeCaseIdRef.current;
+    const lockedFacts = facts;
+    const lockedNote = note;
+    const lockedTitle = titleRaw;
+    const lockedFields = fields;
     setExportError("");
-    const preSkipExercise = isHbtRefused({ note, title: titleRaw, fields });
-    setBusy(preSkipExercise ? "整理診症紀錄（HBT refused 略過運動圖）…" : "同步整理診症紀錄及組裝運動紙…");
+    const preSkipExercise = isHbtRefused({ note: lockedNote, title: lockedTitle, fields: lockedFields });
+    setBusyFor(targetCaseId, preSkipExercise ? "整理診症紀錄（HBT refused 略過運動圖）…" : "同步整理診症紀錄及組裝運動紙…");
     setResolvedHistory({});
+    setEmsManualScores({});
+    setEmsClearedKeys({});
+    setEmsCustomTotal(false);
 
     if (preSkipExercise) {
       setExercisePlan({ fileName: "assembled", items: [] });
@@ -951,12 +1024,16 @@ export function Workspace() {
       setGalleryOpen(false);
     }
 
-    const existingRomField = fields.find((f) => isRomFieldLabel(f.label));
+    const existingRomField = lockedFields.find((f) => isRomFieldLabel(f.label));
     const preferredRomLabel = existingRomField ? normalizeRomLabel(existingRomField.label) : "ROM";
 
-    let draftedFields: PastedField[] = fields;
+    let draftedFields: PastedField[] = lockedFields;
     try {
-      const payload = await requestClientDraft({ facts, note, labels });
+      const payload = await requestClientDraft({ facts: lockedFacts, note: lockedNote, labels });
+      if (!isCaseStillPresent(targetCaseId)) {
+        setBusyFor(targetCaseId, "");
+        return;
+      }
       if (!payload.offline && payload.fields) {
         draftedFields = sortProgressFields(
           payload.fields.map((item) =>
@@ -965,104 +1042,155 @@ export function Workspace() {
               : item,
           ),
         );
-        setFields(touch(draftedFields));
+        const nextFields = draftedFields;
+        writeCaseResult(
+          targetCaseId,
+          {
+            fields: nextFields,
+            dirty: true,
+            conflictAck: false,
+            resolvedHistory: {},
+            emsManualScores: {},
+            emsClearedKeys: {},
+            emsCustomTotal: false,
+          },
+          () => setFields(touch(nextFields)),
+        );
       }
     } catch (error) {
-      setBusy("");
-      setExportError(error instanceof Error ? error.message : "草稿失敗");
+      setBusyFor(targetCaseId, "");
+      const message = error instanceof Error ? error.message : "草稿失敗";
+      writeCaseResult(targetCaseId, { exportError: message }, () => setExportError(message));
       return;
     }
 
     const postSkipExercise =
       preSkipExercise ||
       isHbtRefused({
-        note,
-        title: titleRaw,
+        note: lockedNote,
+        title: lockedTitle,
         fields: draftedFields,
       });
 
+    const emptyPlan: ExercisePlanResult = { fileName: "assembled", items: [] };
     if (postSkipExercise) {
-      setExercisePlan({ fileName: "assembled", items: [] });
-      setReplaceIndex(null);
-      setGalleryOpen(false);
-      setBusy("");
+      writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, replaceIndex: null }, () => {
+        setExercisePlan(emptyPlan);
+        setReplaceIndex(null);
+        setGalleryOpen(false);
+      });
+      setBusyFor(targetCaseId, "");
       return;
     }
 
     try {
       const payload = await requestClientExercisePlan({
-        facts,
-        title: titleRaw,
-        note,
+        facts: lockedFacts,
+        title: lockedTitle,
+        note: lockedNote,
         progressText: draftedFields
           .map((field) => `${field.label} ${field.content}`)
           .filter((line) => line.trim().length > 0)
           .join("\n"),
       });
+      if (!isCaseStillPresent(targetCaseId)) {
+        return;
+      }
       if (payload.error) {
-        setExercisePlan({ fileName: "assembled", items: [] });
+        writeCaseResult(targetCaseId, { exercisePlan: emptyPlan }, () => setExercisePlan(emptyPlan));
         throw new Error(payload.error);
       }
       if (payload.skippedReason === "hbt_refused") {
-        setExercisePlan({ fileName: "assembled", items: [] });
-        setReplaceIndex(null);
-        setGalleryOpen(false);
-      } else if (!payload.offline) {
-        setExercisePlan({ fileName: "assembled", items: payload.items ?? [] });
-        if ((payload.items ?? []).length > 0) {
+        writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, replaceIndex: null }, () => {
+          setExercisePlan(emptyPlan);
+          setReplaceIndex(null);
           setGalleryOpen(false);
-        } else {
-          setExportError("未有建議動作。可以在下方「範本運動圖庫」直接點選。");
-          setGalleryOpen(true);
-        }
+        });
+      } else if (!payload.offline) {
+        const plan: ExercisePlanResult = { fileName: "assembled", items: payload.items ?? [] };
+        const noItems = plan.items.length === 0;
+        const hint = noItems ? "未有建議動作。可以在下方「範本運動圖庫」直接點選。" : "";
+        writeCaseResult(
+          targetCaseId,
+          noItems ? { exercisePlan: plan, exportError: hint } : { exercisePlan: plan },
+          () => {
+            setExercisePlan(plan);
+            if (noItems) {
+              setExportError(hint);
+              setGalleryOpen(true);
+            } else {
+              setGalleryOpen(false);
+            }
+          },
+        );
       }
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : "運動紙調整失敗");
+      const message = error instanceof Error ? error.message : "運動紙調整失敗";
+      writeCaseResult(targetCaseId, { exportError: message }, () => setExportError(message));
     } finally {
-      setBusy("");
+      setBusyFor(targetCaseId, "");
     }
   }
 
   async function planSheet(source: PastedField[]) {
     if (!status?.aiReady) return;
-    if (isHbtRefused({ note, title: titleRaw, fields: source })) {
-      setExercisePlan({ fileName: "assembled", items: [] });
+    const targetCaseId = activeCaseIdRef.current;
+    const lockedFacts = facts;
+    const lockedNote = note;
+    const lockedTitle = titleRaw;
+    const emptyPlan: ExercisePlanResult = { fileName: "assembled", items: [] };
+    if (isHbtRefused({ note: lockedNote, title: lockedTitle, fields: source })) {
+      setExercisePlan(emptyPlan);
       setReplaceIndex(null);
       setGalleryOpen(false);
       return;
     }
-    setBusy("按個案組裝運動紙…");
+    setBusyFor(targetCaseId, "按個案組裝運動紙…");
     let payload: Awaited<ReturnType<typeof requestClientExercisePlan>>;
     try {
       payload = await requestClientExercisePlan({
-        facts,
-        title: titleRaw,
-        note,
+        facts: lockedFacts,
+        title: lockedTitle,
+        note: lockedNote,
         progressText: source.map((field) => `${field.label} ${field.content}`).join("\n"),
       });
     } catch (error) {
-      setBusy("");
-      setExercisePlan({ fileName: "assembled", items: [] });
-      setExportError(error instanceof Error ? error.message : "運動紙調整失敗");
+      setBusyFor(targetCaseId, "");
+      const message = error instanceof Error ? error.message : "運動紙調整失敗";
+      writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, exportError: message }, () => {
+        setExercisePlan(emptyPlan);
+        setExportError(message);
+      });
       return;
     }
-    setBusy("");
+    setBusyFor(targetCaseId, "");
+    if (!isCaseStillPresent(targetCaseId)) return;
     if (payload.error) {
-      setExercisePlan({ fileName: "assembled", items: [] });
-      setExportError(payload.error);
+      const message = payload.error;
+      writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, exportError: message }, () => {
+        setExercisePlan(emptyPlan);
+        setExportError(message);
+      });
       return;
     }
     if (payload.skippedReason === "hbt_refused") {
-      setExercisePlan({ fileName: "assembled", items: [] });
-      setReplaceIndex(null);
-      setGalleryOpen(false);
+      writeCaseResult(targetCaseId, { exercisePlan: emptyPlan, replaceIndex: null }, () => {
+        setExercisePlan(emptyPlan);
+        setReplaceIndex(null);
+        setGalleryOpen(false);
+      });
       return;
     }
-    setExercisePlan({ fileName: "assembled", items: payload.items ?? [] });
-    if ((payload.items ?? []).length === 0) {
-      setExportError("未有建議動作。可以在下方「範本運動圖庫」直接點選。");
-      setGalleryOpen(true);
-    }
+    const plan: ExercisePlanResult = { fileName: "assembled", items: payload.items ?? [] };
+    const noItems = plan.items.length === 0;
+    const hint = "未有建議動作。可以在下方「範本運動圖庫」直接點選。";
+    writeCaseResult(targetCaseId, noItems ? { exercisePlan: plan, exportError: hint } : { exercisePlan: plan }, () => {
+      setExercisePlan(plan);
+      if (noItems) {
+        setExportError(hint);
+        setGalleryOpen(true);
+      }
+    });
   }
 
   function applyPendingPlaceholderChoice(
@@ -1373,9 +1501,10 @@ export function Workspace() {
   }
 
   async function download(progressOnly: boolean, acknowledge = conflictAck) {
+    const targetCaseId = activeCaseIdRef.current;
     setExportError("");
     setBlocks([]);
-    setBusy("檢查並產生 Word…");
+    setBusyFor(targetCaseId, "檢查並產生 Word…");
     const blockItems = (exercisePlan?.items ?? []).flatMap((item) =>
       item.blockId
         ? [
@@ -1403,7 +1532,7 @@ export function Workspace() {
       acknowledgeConflict: acknowledge,
       progressOnly,
     });
-    setBusy("");
+    setBusyFor(targetCaseId, "");
     if (!payload.ok || !payload.files) {
       setBlocks(payload.blocks ?? []);
       setExportError(
@@ -1461,6 +1590,9 @@ export function Workspace() {
     if (update.stage === "ready") {
       if (isCurrentActive) {
         setFields(update.fields);
+        setEmsManualScores({});
+        setEmsClearedKeys({});
+        setEmsCustomTotal(false);
         setExercisePlan(update.exercisePlan);
         setReplaceIndex(null);
         setResolvedHistory({});
@@ -1475,6 +1607,9 @@ export function Workspace() {
         const updatedSession: CaseSession = {
           ...existing,
           fields: update.fields,
+          emsManualScores: {},
+          emsClearedKeys: {},
+          emsCustomTotal: false,
           exercisePlan: update.exercisePlan,
           replaceIndex: null,
           resolvedHistory: {},
@@ -1708,6 +1843,9 @@ export function Workspace() {
       note,
       uncertain,
       fields,
+      emsManualScores,
+      emsClearedKeys,
+      emsCustomTotal,
       customHbtCount,
       customPendingText,
       resolvedHistory,
@@ -1740,6 +1878,9 @@ export function Workspace() {
     note,
     uncertain,
     fields,
+    emsManualScores,
+    emsClearedKeys,
+    emsCustomTotal,
     customHbtCount,
     customPendingText,
     resolvedHistory,
@@ -2446,7 +2587,16 @@ export function Workspace() {
                   className="mt-1"
                   size="sm"
                   onClick={() => {
-                    const nextFields = applyClinicalCommonSense(parsePastedProgress(pasted, labels));
+                    const parsedPasted = applyClinicalCommonSense(parsePastedProgress(pasted, labels));
+                    const hasExplicitPastedEms = Boolean(
+                      parsedPasted.find((f) => f.label.trim().toLowerCase() === "ems")?.content.trim(),
+                    );
+                    const nextFields = hasExplicitPastedEms
+                      ? parsedPasted
+                      : applyAutoEmsToDraftFields(parsedPasted, note);
+                    setEmsManualScores({});
+                    setEmsClearedKeys({});
+                    setEmsCustomTotal(hasExplicitPastedEms);
                     setFields(touch(nextFields));
                     if (isHbtRefused({ note, title: titleRaw, fields: nextFields })) {
                       setExercisePlan({ fileName: "assembled", items: [] });
@@ -2983,9 +3133,19 @@ export function Workspace() {
                       {showEms ? (
                         <div id="ems-scorer-section" className="mt-2">
                           <EmsScorer
+                            key={activeCaseId || "default-case"}
                             value={fields.find((f) => f.label.trim().toLowerCase() === "ems")?.content ?? ""}
                             fields={fields}
+                            note={note}
+                            manualScores={emsManualScores}
+                            clearedKeys={emsClearedKeys}
+                            customTotal={emsCustomTotal}
                             onFocusEms={() => setActiveLabel("EMS")}
+                            onStateChange={(nextEmsState: EmsScorerPerCaseState) => {
+                              setEmsManualScores(nextEmsState.manualScores);
+                              setEmsClearedKeys(nextEmsState.clearedKeys);
+                              setEmsCustomTotal(nextEmsState.customTotal);
+                            }}
                             onChange={(nextVal) =>
                               setFields((current) => {
                                 const hasEms = current.some((item) => item.label.trim().toLowerCase() === "ems");

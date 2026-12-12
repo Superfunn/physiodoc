@@ -246,8 +246,9 @@ export const CLINICAL_COMMON_SENSE_PROMPT_RULES = [
   "2) Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）臨床寫法鐵律：嚴禁單獨填寫含糊形容詞（如 difficult、with difficulty、poor、hard、fair、weak、slow、need help）！必須按物理治療標準寫明 independent（或 independent with frame）或「幾多人幫手＋協助程度／方法」（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist / lifter）。若原文只籠統寫「轉移困難／起身困難／過床需幫手／需協助」而未說明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），讓治療師直接點選 MC！",
   "3) Transfer 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Transfer:` 標題及其 3 個子分項（`Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing`）！當原文簡寫 `Transfer independent`、`Transfer 1 mild A`、`Transfer 1 mod A` 等任何整體協助程度，或由獨立步行／自行 Sit to stand 推算轉移能力時，**切勿直接填入 `Transfer` 母欄**！必須將 `Transfer` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Lying<> Sitting`、`Bed<> Chair`、`Sitting<>Standing` 三個子分項（若某個子分項另有不同記載，如 `Transfer independent, STS SBA`，則 `Lying<> Sitting: independent`、`Bed<> Chair: independent`、`Sitting<>Standing: SBA`）。",
   "4) Bed mobility 子分項優先規則（最重要！）：接近 90% 情況只需要輸出 `Bed mobility:` 標題及其 2 個子分項（`Turning`、`Bridging`）！當原文簡寫 `Bed mobility independent`、`Bed mobility 1 mod A` 等任何整體協助程度，或由能步行／獨立轉移推算床上活動能力時，**切勿直接填入 `Bed mobility` 母欄**！必須將 `Bed mobility` 母欄留空字串 `\"\"`，改為將對應程度拆入 `Turning` 與 `Bridging` 兩個子分項（若某子分項另有不同記載則各自填寫）。",
-  "5) Standing balance（助行架／Rollator 鐵律）：只要病人使用 **frame / walking frame / rollator（助行架／有轆助行架）** 步行，`Standing balance (Static)` 與 `Standing balance (Dynamic)`（及 `Standing balance`）**一定係 `poor`**！切勿填寫 `fair`、`sat` 或 `good`。",
-  "6) Walking 標題規則：`Walking` 僅為標題（Topic 名），當欄位清單包含 `Indoor` 與 `Outdoor` 時，`Walking` 必須留空字串 `\"\"`，把室內及戶外步行能力分別填入 `Indoor` 與 `Outdoor`。",
+  "5) Standing balance（助行架／Rollator 鐵律與防亂貶低規則）：只要病人使用 **frame / walking frame / rollator（助行架／有轆助行架）** 步行，`Standing balance (Static)` 與 `Standing balance (Dynamic)`（及 `Standing balance`）**一定係 `poor`**！切勿填寫 `fair`、`sat` 或 `good`。相反，若病人徒手或用 stick 獨立行出街，切勿僅因主訴有 `LL weakness` 就胡亂把未提及的 `Standing balance` 貶低為 `poor` 或 `fair`（原文未提平衡時留空字串 `\"\"`）。",
+  "6) Walking 標題及戶外同步室內規則：`Walking` 僅為標題（Topic 名），當欄位清單包含 `Indoor` 與 `Outdoor` 時，`Walking` 必須留空字串 `\"\"`，把室內及戶外步行能力分別填入 `Indoor` 與 `Outdoor`。若原文明確指病人能「自己行出街／戶外獨立步行」（例如 `Outdoor: independent without aid` 或 `Outdoor: independent with stick`），而未另行提及室內較差，`Indoor` 必須同步填入對應獨立步行（如 `independent without aid` 或 `independent with stick`），切勿將 `Indoor` 留空！",
+  "7) EMS（Elderly Mobility Scale，滿分 20 分）臨床一致性鐵律：EMS 由 7 項合算（躺→坐 0–2、坐→躺 0–2、坐→企 0–3、站立平衡 0–3、步態 0–3、6米計時行 0–3、Functional Reach 0–4）。除非原文明確寫出實測 EMS 分數，否則 EMS 必須與病人整體活動能力一致：徒手自己行出街（MFAC VII）為 `18/20–20/20`；用 stick 自己行出街（MFAC VII）為 `17/20–18/20`；室內獨立用 stick/quad（MFAC VI）為 `14/20–16/20`；室內獨立用 frame/rollator（MFAC VI，Standing balance poor）為 `10/20–11/20`；需監督 SBA 步行（MFAC V）為 `7/20–9/20`；需人扶持步行（CGA / 1 mild A / 1 mod A）為 `≤5/20`；輪椅／臥床為 `0/20–3/20`。嚴禁受相似個案影響而對能自己行出街的病人輸出低過 `14/20` 的 EMS！",
 ].join("\n");
 
 /**
@@ -386,6 +387,18 @@ export function applyClinicalCommonSense<T extends InferableField>(
         indoorField.evidenceSnippet = indoorField.evidenceSnippet || walkingField.evidenceSnippet;
       }
       walkingField.content = "";
+    }
+  }
+
+  // 0b. Outdoor independent walker implies at least corresponding Indoor independent walking when Indoor was left blank.
+  if (indoorField && !indoorField.content.trim() && outdoorField?.content.trim()) {
+    const derivedIndoor = deriveIndoorWalkingFromIndependentOutdoor(outdoorField.content);
+    if (derivedIndoor) {
+      indoorField.content = derivedIndoor;
+      indoorField.evidenceSnippet =
+        indoorField.evidenceSnippet ||
+        outdoorField.evidenceSnippet ||
+        "按能獨立戶外步行推算室內獨立步行";
     }
   }
 
@@ -588,6 +601,46 @@ export function applyClinicalCommonSense<T extends InferableField>(
   }
 
   return next;
+}
+
+export function deriveIndoorWalkingFromIndependentOutdoor(outdoorText: string): string {
+  const raw = outdoorText.trim();
+  if (!raw || PENDING_PLACEHOLDER_RE.test(raw)) return "";
+  if (
+    !WALKING_POSITIVE_RE.test(raw) ||
+    NON_WALKER_RE.test(raw) ||
+    SUPERVISION_OR_CGA_RE.test(raw) ||
+    ASSIST_OR_DEPENDENT_RE.test(raw)
+  ) {
+    return "";
+  }
+  const withoutNegatedAid = raw.replace(
+    /\b(?:without|no|nil)\s+(?:any\s+)?(?:walking\s+)?(?:aid\w*|stick\w*|cane\w*|quad\w*|quadripod\w*|frame\w*|rollator\w*|zimmer\w*|crutch\w*)\b/gi,
+    "unaided",
+  );
+  if (/\brollator\b|有轆助行架/i.test(withoutNegatedAid)) {
+    return "independent with rollator";
+  }
+  if (
+    /\b(?:(?:walking|zimmer|gutter|wheeled|reciprocal|folding)\s+)?frame\b|\bzimmer\b|助行架|四腳架/i.test(
+      withoutNegatedAid,
+    )
+  ) {
+    return "independent with frame";
+  }
+  if (/\b(?:quad|quadripod)\b|四腳叉/i.test(withoutNegatedAid)) {
+    return "independent with quad";
+  }
+  if (/\bcrutches\b/i.test(withoutNegatedAid)) {
+    return "independent with crutches";
+  }
+  if (/\bcrutch\b/i.test(withoutNegatedAid)) {
+    return "independent with crutch";
+  }
+  if (/\b(?:stick|cane|umbrella|hiking\s+pole)\b|拐杖|士的|手杖/i.test(withoutNegatedAid)) {
+    return "independent with stick";
+  }
+  return "independent without aid";
 }
 
 function usesFrameOrRollatorForWalking(text: string): boolean {

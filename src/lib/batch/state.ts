@@ -5,6 +5,7 @@ import {
   isParentFieldCoveredBySubitems,
   isSubitemCoveredByParent,
 } from "@/lib/workspace/clinical-inference";
+import type { EmsBreakdown, EmsItemKey } from "@/lib/workspace/ems";
 import { emptyFacts, isoToDotted, type CaseFacts } from "@/lib/workspace/facts";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import type { PastedField } from "@/lib/workspace/paste-progress";
@@ -47,6 +48,9 @@ export type CaseSession = {
   note: string;
   uncertain: string[];
   fields: PastedField[];
+  emsManualScores?: EmsBreakdown;
+  emsClearedKeys?: Partial<Record<EmsItemKey, boolean>>;
+  emsCustomTotal?: boolean;
   customHbtCount: string;
   customPendingText: Record<string, string>;
   resolvedHistory: ResolvedHistoryMap;
@@ -117,6 +121,9 @@ export function createManualCaseSession(params: {
     note: params.note ?? "",
     uncertain,
     fields: params.labels.map((label) => ({ label, content: "", evidenceSnippet: "" })),
+    emsManualScores: {},
+    emsClearedKeys: {},
+    emsCustomTotal: false,
     customHbtCount: "",
     customPendingText: {},
     resolvedHistory: {},
@@ -162,6 +169,9 @@ export function createCaseSessionFromEvent(params: {
     note: event.description,
     uncertain: [...event.uncertain],
     fields: labels.map((label) => ({ label, content: "", evidenceSnippet: "" })),
+    emsManualScores: {},
+    emsClearedKeys: {},
+    emsCustomTotal: false,
     customHbtCount: "",
     customPendingText: {},
     resolvedHistory: {},
@@ -417,6 +427,11 @@ export function deserializeBatchState(raw: string | null | undefined): {
       if ("pdfUrl" in legacy) delete (clean as Record<string, unknown>).pdfUrl;
       sessionsById[item.id] = {
         ...clean,
+        emsManualScores:
+          clean.emsManualScores && typeof clean.emsManualScores === "object" ? clean.emsManualScores : {},
+        emsClearedKeys:
+          clean.emsClearedKeys && typeof clean.emsClearedKeys === "object" ? clean.emsClearedKeys : {},
+        emsCustomTotal: Boolean(clean.emsCustomTotal),
         exerciseRemark: typeof clean.exerciseRemark === "string" ? clean.exerciseRemark : "",
         blocks: [],
       };

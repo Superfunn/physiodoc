@@ -6,11 +6,13 @@ import type { PairedCase } from "@/lib/history/pair";
 import {
   applyClinicalCommonSense,
   CLINICAL_COMMON_SENSE_PROMPT_RULES,
+  deriveIndoorWalkingFromIndependentOutdoor,
   isChiefComplaintLabel,
   isTransferOrBedMobilityLabel,
   sanitizeChiefComplaintValue,
   sanitizeVagueTransferValue,
 } from "@/lib/workspace/clinical-inference";
+import { applyAutoEmsToDraftFields } from "@/lib/workspace/ems";
 import { summariseMask } from "@/lib/workspace/mask-summary";
 import { getPresetForField } from "@/lib/workspace/progress-options";
 import { sortProgressFields } from "@/lib/workspace/progress-order";
@@ -82,6 +84,7 @@ export async function draftProgress(input: {
         "Transfer（以及 Bed<> Chair、Sitting<>Standing、Lying<> Sitting、Toilet、Bed mobility）絕對不可單寫含糊字眼如 difficult、poor、hard、fair、weak、slow 或 need help！必須寫明 independent（或 modified independent with [aid] / independent with frame），或寫清楚幾多人幫手及點幫手法（例如 supervision、SBA、CGA、1 min A、1 mild A、1 mild A with frame、1 mod A、1 mod A with frame、1 max A、2 mod A、2 max A、dependent with hoist）。如果中文紀錄只籠統提到「轉移有困難／起身困難／過床要幫手／需協助」而無講明幾多人及協助程度，切勿填 difficult，必須填 `[待確認: Transfer 協助人數及程度]`（其他相關欄填 `[待確認: 協助人數及程度]`），並在 suggestedOptions 提供對應協助等級選項！此外，只要欄位清單包含子分項（Turning、Bridging 及 Lying<> Sitting、Bed<> Chair、Sitting<>Standing），當紀錄寫 `Bed mobility independent`、`Transfer independent` 或其他整體程度（如 `1 mild A`、`1 mod A`）時，切勿直接填入 `Bed mobility` 或 `Transfer` 母欄，必須將母欄留空字串 `\"\"`，改為拆入對應的子分項！",
         "如果某欄位在原文未提及，content 留空字串，並在 suggestedOptions 提供 3 至 4 個貼合該欄位及病人診斷的英文臨床短句選項（例如 ROM: [\"full\", \"functional\", \"fairly maintained\"]，Indoor: [\"independent with stick\", \"SBA with quad\", \"independent without aid\"]），方便治療師一鍵點選。若原文有半確定細節需要治療師確認，可用 [待確認: 項目] 標示並在 suggestedOptions 提供對應英文選項。",
         "Power 只可寫 MMT 分數，格式像 UL: 4+ ; LL: 4+。只寫來源講明的分數和部位，不可把無力、weakness 寫進 Power，也不可自行估分。來源沒有 0 至 5 的分數時，Power 留空，無力的描述放到 C/O。",
+        "EMS 欄位（滿分 20 分，格式如 18/20）：若原文已寫明 EMS 分數則照填（如 16/20）；否則必須嚴格按病人整體活動能力合算 7 項（徒手行出街 18–20/20、用 stick 行出街 17–18/20、室內獨立 stick/quad 14–16/20、室內獨立助行架 frame/rollator 10–11/20、SBA 監督行 7–9/20、需人扶行 ≤5/20），絕對不可受相似個案影響而對識得自己行出街的病人填低過 14/20！",
         "Mx 欄位：若會診說明有提及 HBT 堂數（例如 4 sessions、6 sessions、8 sessions、hbt 4 sessions）或拒絕 HBT（例如 refused hbt、hbt refused、唔要 HBT），必須按治療師慣用句式寫入 Mx（例如 For HBT 6 sessions 或 HBT refused），多於一項時以 `; ` 分隔（例如 Strengthening ex taught; Fall prevention education; For HBT 6 sessions）。若原文未提及 HBT 堂數或拒絕與否，切勿自行猜測堂數，留待治療師點選 MC。",
         CLINICAL_COMMON_SENSE_PROMPT_RULES,
         "相似個案只示範寫法。不可把個案裡的事實寫到今日這位病人。每次診症都是新評估。",
@@ -168,7 +171,8 @@ export async function draftProgress(input: {
     });
   }
 
-  const resolvedFields = applyClinicalCommonSense(mappedFields);
+  const guardedFields = stripUngroundedPoorBalanceForOutdoorWalker(mappedFields, source);
+  const resolvedFields = applyAutoEmsToDraftFields(applyClinicalCommonSense(guardedFields), source);
   for (const rf of resolvedFields) {
     const df = rf as DraftField;
     if (!df.suggestedOptions) {
@@ -240,6 +244,40 @@ function hasMmtGrade(value: string): boolean {
     /(?:^|[\s:：,，;；])[0-5]\s*[+-]?(?:\s*\/\s*5)?(?=$|[\s,，;；])/.test(value) ||
     /(?:^|[\s:：])[0-5-][+-]?\s*\/\s*[0-5-][+-]?\s*\/\s*[0-5-][+-]?(?=$|\s)/.test(value)
   );
+}
+
+function stripUngroundedPoorBalanceForOutdoorWalker(fields: DraftField[], rawNote: string): DraftField[] {
+  const outdoor = fields.find((f) => f.label.trim().toLowerCase() === "outdoor")?.content ?? "";
+  const derivedIndoor = deriveIndoorWalkingFromIndependentOutdoor(outdoor);
+  if (
+    !derivedIndoor ||
+    /\b(?:frame|rollator|quad)\b/i.test(derivedIndoor)
+  ) {
+    return fields;
+  }
+  const indoor = fields.find((f) => f.label.trim().toLowerCase() === "indoor")?.content ?? "";
+  if (/\b(?:frame|rollator|zimmer|quad|quadripod|sba|supervis|cga|assist|mild\s*a|mod\s*a|max\s*a)\b/i.test(indoor)) {
+    return fields;
+  }
+  // Preserve explicit balance findings if raw consult note mentions balance, unsteadiness, falls, or holding support
+  const noteMentionsBalanceDeficit =
+    /\b(?:balance|poor|fair|unsteady|unstable|sway\w*|fall\w*|frame|rollator|zimmer|quad|quadripod)\b|平衡|企唔穩|站立不穩|唔穩|不穩|搖晃|跌|助行架|四腳叉|扶住企/i.test(
+      rawNote,
+    );
+  if (noteMentionsBalanceDeficit) {
+    return fields;
+  }
+  return fields.map((field) => {
+    const norm = field.label.trim().toLowerCase();
+    const isStandingBal =
+      norm === "standing balance" ||
+      norm === "standing balance (static)" ||
+      norm === "standing balance (dynamic)";
+    if (isStandingBal && /^(?:poor|fair)$/i.test(field.content.trim())) {
+      return { ...field, content: "", evidenceSnippet: "" };
+    }
+    return field;
+  });
 }
 
 function cleanDraftText(value: string): string {

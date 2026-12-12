@@ -14,8 +14,15 @@ import {
   sanitizeVagueTransferValue,
 } from "@/lib/workspace/clinical-inference";
 import { getPresetForField, toggleFieldOption } from "@/lib/workspace/progress-options";
+import { draftProgress } from "@/lib/workspace/draft";
 import { emptyFacts } from "@/lib/workspace/facts";
-import { calculateEmsTotal, interpretEmsScore, suggestEmsFromFields } from "@/lib/workspace/ems";
+import {
+  applyAutoEmsToDraftFields,
+  calculateEmsTotal,
+  inferEmsFromClinicalProfile,
+  interpretEmsScore,
+  suggestEmsFromFields,
+} from "@/lib/workspace/ems";
 
 describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", () => {
   it("infers MFAC VI and populates Transfer & Bed mobility sub-items (keeping parent headers blank) for Charles's indoor quad walker case", () => {
@@ -107,7 +114,7 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     expect(explicit.find((f) => f.label === "Bed mobility")?.content).toBe("1 mild A");
   });
 
-  it("calculates 7-item EMS (/20) and pre-suggests known items from Progress fields", () => {
+  it("calculates 7-item EMS (/20) and pre-suggests all 7 items from Progress fields", () => {
     const suggested = suggestEmsFromFields([
       { label: "Bed mobility", content: "independent" },
       { label: "Sitting<>Standing", content: "sit to stand as usual" },
@@ -121,6 +128,8 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
       sittingToStanding: 2,
       standing: 1,
       gait: 2,
+      timedWalk: 2,
+      functionalReach: 0,
     });
 
     const full = calculateEmsTotal({
@@ -486,5 +495,172 @@ describe("physiotherapy clinical common-sense inference & EMS 20-point scorer", 
     expect(unpackedWalking.find((f) => f.label === "Walking")?.content).toBe("");
     expect(unpackedWalking.find((f) => f.label === "Indoor")?.content).toBe("independent with stick");
     expect(unpackedWalking.find((f) => f.label === "Outdoor")?.content).toBe("WC");
+  });
+
+  it("syncs Outdoor independent walking to Indoor, scores all EMS mobility tiers accurately, and overrides AI low-EMS hallucinations", async () => {
+    // 1. Unaided outdoor walker ("病人識得自己行出街") without weakness -> 20/20; with LL weakness -> 18/20
+    const unaidedOutdoorHealthy = applyAutoEmsToDraftFields(
+      applyClinicalCommonSense([
+        { label: "Indoor", content: "" },
+        { label: "Outdoor", content: "independent without aid" },
+        { label: "MFAC", content: "" },
+        { label: "EMS", content: "" },
+      ]),
+    );
+    expect(unaidedOutdoorHealthy.find((f) => f.label === "Indoor")?.content).toBe("independent without aid");
+    expect(unaidedOutdoorHealthy.find((f) => f.label === "MFAC")?.content).toBe("VII");
+    expect(unaidedOutdoorHealthy.find((f) => f.label === "EMS")?.content).toBe("20/20");
+
+    const unaidedOutdoorWeakness = applyAutoEmsToDraftFields(
+      applyClinicalCommonSense([
+        { label: "C/O", content: "LL weakness" },
+        { label: "Turning", content: "" },
+        { label: "Bridging", content: "" },
+        { label: "Lying<> Sitting", content: "" },
+        { label: "Bed<> Chair", content: "" },
+        { label: "Sitting<>Standing", content: "" },
+        { label: "Indoor", content: "" },
+        { label: "Outdoor", content: "independent without aid" },
+        { label: "MFAC", content: "" },
+        { label: "EMS", content: "11/20" },
+      ]),
+    );
+    expect(unaidedOutdoorWeakness.find((f) => f.label === "Indoor")?.content).toBe("independent without aid");
+    expect(unaidedOutdoorWeakness.find((f) => f.label === "EMS")?.content).toBe("18/20");
+
+    // 2. Stick outdoor walker -> 17–18/20, and Outdoor stick syncs to Indoor stick
+    const stickOutdoor = applyAutoEmsToDraftFields(
+      applyClinicalCommonSense([
+        { label: "C/O", content: "LL weakness" },
+        { label: "Indoor", content: "" },
+        { label: "Outdoor", content: "independent with stick" },
+        { label: "EMS", content: "" },
+      ]),
+    );
+    expect(stickOutdoor.find((f) => f.label === "Indoor")?.content).toBe("independent with stick");
+    expect(stickOutdoor.find((f) => f.label === "EMS")?.content).toBe("18/20");
+
+    // 3. Indoor stick (15/20), Indoor quad (14/20), Indoor frame (11/20), SBA (8/20), 1 mild A (4/20), bedbound (0/20)
+    const scoreFor = (fields: Array<{ label: string; content: string }>, note?: string) =>
+      calculateEmsTotal(inferEmsFromClinicalProfile(applyClinicalCommonSense(fields), { note }).breakdown).total;
+
+    expect(
+      scoreFor([
+        { label: "Indoor", content: "independent with stick" },
+        { label: "Outdoor", content: "WC" },
+      ]),
+    ).toBe(15);
+
+    expect(
+      scoreFor([
+        { label: "Indoor", content: "independent with quad" },
+        { label: "Outdoor", content: "WC" },
+      ]),
+    ).toBe(14);
+
+    expect(
+      scoreFor([
+        { label: "Indoor", content: "independent with frame" },
+        { label: "Standing balance (Static)", content: "" },
+        { label: "Standing balance (Dynamic)", content: "" },
+      ]),
+    ).toBe(11);
+
+    expect(
+      scoreFor([
+        { label: "Indoor", content: "SBA with quad" },
+      ]),
+    ).toBe(8);
+
+    expect(
+      scoreFor([
+        { label: "Indoor", content: "1 mild A with frame" },
+      ]),
+    ).toBe(4);
+
+    expect(
+      scoreFor([
+        { label: "Bed mobility", content: "bedbound" },
+      ]),
+    ).toBe(0);
+
+    // 4. Explicit measurements in consult note mark items as "direct" and override tier defaults; explicit EMS in note is respected
+    const withNoteMeasurements = inferEmsFromClinicalProfile(
+      applyClinicalCommonSense([{ label: "Indoor", content: "independent with quad" }]),
+      { note: "室內四腳叉行得穩，6m walk 13s，FR 22cm，STS <3s" },
+    );
+    expect(withNoteMeasurements.breakdown.sittingToStanding).toBe(3);
+    expect(withNoteMeasurements.sources.sittingToStanding).toBe("direct");
+    expect(withNoteMeasurements.breakdown.timedWalk).toBe(3);
+    expect(withNoteMeasurements.sources.timedWalk).toBe("direct");
+    expect(withNoteMeasurements.breakdown.functionalReach).toBe(4);
+    expect(withNoteMeasurements.sources.functionalReach).toBe("direct");
+
+    const withExplicitNoteEms = applyAutoEmsToDraftFields(
+      applyClinicalCommonSense([
+        { label: "Indoor", content: "independent with stick" },
+        { label: "EMS", content: "12/20" },
+      ]),
+      "今日覆診室內用拐杖行，EMS: 16/20",
+    );
+    expect(withExplicitNoteEms.find((f) => f.label === "EMS")?.content).toBe("16/20");
+
+    // 5. Full draftProgress pipeline: even if LLM hallucinates Standing balance: poor & EMS: 11/20 for "病人腳軟無力，識得自己行出街",
+    //    draftProgress strips ungrounded poor balance, syncs Indoor, and outputs EMS 18/20!
+    const drafted = await draftProgress({
+      facts: emptyFacts("12.12.2026"),
+      note: "病人腳軟無力，平日識得自己行出街買餸，For HBT 6 sessions",
+      labels: [
+        "C/O",
+        "Turning",
+        "Bridging",
+        "Lying<> Sitting",
+        "Bed<> Chair",
+        "Sitting<>Standing",
+        "Standing balance (Static)",
+        "Standing balance (Dynamic)",
+        "Indoor",
+        "Outdoor",
+        "MFAC",
+        "EMS",
+        "Mx",
+      ],
+      env: {
+        xaiApiKey: "test-key",
+        xaiBaseUrl: "https://api.x.ai/v1",
+        xaiModel: "grok-4.7",
+      },
+      fetchImpl: async () =>
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  fields: [
+                    { label: "C/O", content: "LL weakness", evidenceSnippet: "腳軟無力", suggestedOptions: [] },
+                    { label: "Standing balance (Static)", content: "poor", evidenceSnippet: "", suggestedOptions: [] },
+                    { label: "Standing balance (Dynamic)", content: "poor", evidenceSnippet: "", suggestedOptions: [] },
+                    { label: "Indoor", content: "", evidenceSnippet: "", suggestedOptions: [] },
+                    { label: "Outdoor", content: "independent without aid", evidenceSnippet: "識得自己行出街", suggestedOptions: [] },
+                    { label: "EMS", content: "11/20", evidenceSnippet: "", suggestedOptions: ["11/20", "10/20"] },
+                    { label: "Mx", content: "For HBT 6 sessions", evidenceSnippet: "For HBT 6 sessions", suggestedOptions: [] },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+    });
+
+    expect(drafted.offline).toBe(false);
+    if (!drafted.offline) {
+      const byLabel = new Map(drafted.fields.map((f) => [f.label, f.content]));
+      expect(byLabel.get("Indoor")).toBe("independent without aid");
+      expect(byLabel.get("Outdoor")).toBe("independent without aid");
+      expect(byLabel.get("Standing balance (Static)")).toBe("");
+      expect(byLabel.get("Standing balance (Dynamic)")).toBe("");
+      expect(byLabel.get("MFAC")).toBe("VII");
+      expect(byLabel.get("EMS")).toBe("18/20");
+    }
   });
 });

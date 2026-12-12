@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,37 +9,75 @@ import type { InferableField } from "@/lib/workspace/clinical-inference";
 import {
   calculateEmsTotal,
   EMS_ITEMS,
+  inferEmsFromClinicalProfile,
   interpretEmsScore,
   parseEmsTotalText,
-  suggestEmsFromFields,
   type EmsBreakdown,
   type EmsItemKey,
 } from "@/lib/workspace/ems";
 
-const QUICK_SCORES = ["20/20", "18/20", "17/20", "16/20", "15/20", "14/20", "12/20", "10/20", "8/20"];
+const QUICK_SCORES = ["20/20", "18/20", "17/20", "16/20", "15/20", "14/20", "11/20", "10/20", "8/20", "4/20"];
+const EMPTY_BREAKDOWN: EmsBreakdown = {};
+const EMPTY_CLEARED: Partial<Record<EmsItemKey, boolean>> = {};
+
+export type EmsScorerPerCaseState = {
+  manualScores: EmsBreakdown;
+  clearedKeys: Partial<Record<EmsItemKey, boolean>>;
+  customTotal: boolean;
+};
 
 export function EmsScorer({
   value,
   fields,
+  note,
+  manualScores: controlledManualScores,
+  clearedKeys: controlledClearedKeys,
+  customTotal: controlledCustomTotal,
   onChange,
+  onStateChange,
   onFocusEms,
 }: {
   value: string;
   fields: ReadonlyArray<InferableField>;
+  note?: string;
+  manualScores?: EmsBreakdown;
+  clearedKeys?: Partial<Record<EmsItemKey, boolean>>;
+  customTotal?: boolean;
   onChange: (nextValue: string) => void;
+  onStateChange?: (next: EmsScorerPerCaseState) => void;
   onFocusEms?: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const [manualScores, setManualScores] = useState<EmsBreakdown>({});
-  const [clearedKeys, setClearedKeys] = useState<Partial<Record<EmsItemKey, boolean>>>({});
-  const lastAutoSyncedRef = useRef<string>("");
+  const [internalState, setInternalState] = useState<EmsScorerPerCaseState>({
+    manualScores: {},
+    clearedKeys: {},
+    customTotal: false,
+  });
+
+  const isControlledState = Boolean(onStateChange);
+  const manualScores = isControlledState ? (controlledManualScores ?? EMPTY_BREAKDOWN) : internalState.manualScores;
+  const clearedKeys = isControlledState ? (controlledClearedKeys ?? EMPTY_CLEARED) : internalState.clearedKeys;
+  const customTotal = isControlledState ? Boolean(controlledCustomTotal) : internalState.customTotal;
+
+  function commitPerCaseState(next: EmsScorerPerCaseState) {
+    if (onStateChange) {
+      onStateChange(next);
+    } else {
+      setInternalState(next);
+    }
+  }
 
   const allFieldsBlank = useMemo(
-    () => !value.trim() && fields.every((f) => !(f.content ?? "").trim()),
-    [value, fields],
+    () => !value.trim() && !(note ?? "").trim() && fields.every((f) => !(f.content ?? "").trim()),
+    [value, note, fields],
   );
 
-  const autoSuggested = useMemo(() => suggestEmsFromFields(fields), [fields]);
+  const inferred = useMemo(
+    () => inferEmsFromClinicalProfile(fields, { note }),
+    [fields, note],
+  );
+  const autoSuggested = inferred.breakdown;
+  const autoSources = inferred.sources;
 
   const effectiveBreakdown = useMemo<EmsBreakdown>(() => {
     if (allFieldsBlank) return {};
@@ -56,6 +94,25 @@ export function EmsScorer({
   }, [allFieldsBlank, autoSuggested, manualScores, clearedKeys]);
 
   const calc = useMemo(() => calculateEmsTotal(effectiveBreakdown), [effectiveBreakdown]);
+
+  const provenanceCounts = useMemo(() => {
+    let manual = 0;
+    let direct = 0;
+    let estimated = 0;
+    for (const item of EMS_ITEMS) {
+      const k = item.key;
+      if (typeof effectiveBreakdown[k] !== "number") continue;
+      if (typeof manualScores[k] === "number") {
+        manual += 1;
+      } else if (autoSources[k] === "estimated") {
+        estimated += 1;
+      } else {
+        direct += 1;
+      }
+    }
+    return { manual, direct, estimated };
+  }, [effectiveBreakdown, manualScores, autoSources]);
+
   const missingTitles = useMemo(
     () =>
       EMS_ITEMS.filter((item) => typeof effectiveBreakdown[item.key] !== "number").map((item) =>
@@ -64,22 +121,41 @@ export function EmsScorer({
     [effectiveBreakdown],
   );
 
-  // If all 7 items become answered (e.g., Progress MCQ updates + manual EMS MCQ clicks), auto-sync total /20
+  const hasAnyManualOrCleared = useMemo(
+    () =>
+      EMS_ITEMS.some(
+        (item) => typeof manualScores[item.key] === "number" || Boolean(clearedKeys[item.key]),
+      ),
+    [manualScores, clearedKeys],
+  );
+
+  // Auto-sync complete 7-item EMS score whenever mobility fields resolve all 7 items
+  // (unless clinician set a custom direct total, cleared items, or note has an explicit clinician EMS score)
   useEffect(() => {
-    if (allFieldsBlank) {
-      lastAutoSyncedRef.current = "";
+    if (allFieldsBlank || customTotal) return;
+    if (inferred.explicitNoteTotal !== null && !hasAnyManualOrCleared) {
+      const explicitFormatted = `${inferred.explicitNoteTotal}/20`;
+      if (value.trim() !== explicitFormatted) {
+        onChange(explicitFormatted);
+      }
       return;
     }
-    if (calc.isComplete && calc.formatted !== lastAutoSyncedRef.current) {
-      lastAutoSyncedRef.current = calc.formatted;
-      if (value.trim() !== calc.formatted) {
-        onChange(calc.formatted);
-      }
+    if (calc.isComplete && value.trim() !== calc.formatted) {
+      onChange(calc.formatted);
     }
-  }, [allFieldsBlank, calc.isComplete, calc.formatted, value, onChange]);
+  }, [
+    allFieldsBlank,
+    customTotal,
+    inferred.explicitNoteTotal,
+    hasAnyManualOrCleared,
+    calc.isComplete,
+    calc.formatted,
+    value,
+    onChange,
+  ]);
 
   const parsedDirect = parseEmsTotalText(value);
-  const displayScore = parsedDirect ?? (calc.answeredCount > 0 ? calc.total : null);
+  const displayScore = parsedDirect ?? (calc.isComplete ? calc.total : null);
 
   function selectItemScore(key: EmsItemKey, score: number) {
     onFocusEms?.();
@@ -97,8 +173,11 @@ export function EmsScorer({
       delete nextCleared[key];
     }
 
-    setManualScores(nextManual);
-    setClearedKeys(nextCleared);
+    commitPerCaseState({
+      manualScores: nextManual,
+      clearedKeys: nextCleared,
+      customTotal: false,
+    });
 
     const nextEffective: EmsBreakdown = {};
     for (const item of EMS_ITEMS) {
@@ -111,30 +190,36 @@ export function EmsScorer({
     }
 
     const summary = calculateEmsTotal(nextEffective);
-    lastAutoSyncedRef.current = summary.formatted;
-    onChange(summary.answeredCount > 0 ? summary.formatted : "");
+    // Never write a partial (<7 items) subtotal as X/20 (which falsely treats unanswered items as 0 points)
+    onChange(summary.isComplete ? summary.formatted : "");
   }
 
   function resetToAutoSuggested() {
     onFocusEms?.();
-    setManualScores({});
-    setClearedKeys({});
-    const summary = calculateEmsTotal(autoSuggested);
-    if (summary.answeredCount > 0) {
-      lastAutoSyncedRef.current = summary.formatted;
-      onChange(summary.formatted);
+    commitPerCaseState({
+      manualScores: {},
+      clearedKeys: {},
+      customTotal: false,
+    });
+    if (inferred.explicitNoteTotal !== null) {
+      onChange(`${inferred.explicitNoteTotal}/20`);
+      return;
     }
+    const summary = calculateEmsTotal(autoSuggested);
+    onChange(summary.isComplete ? summary.formatted : "");
   }
 
   function clearEms() {
     onFocusEms?.();
-    setManualScores({});
     const allCleared: Partial<Record<EmsItemKey, boolean>> = {};
     for (const item of EMS_ITEMS) {
       allCleared[item.key] = true;
     }
-    setClearedKeys(allCleared);
-    lastAutoSyncedRef.current = "";
+    commitPerCaseState({
+      manualScores: {},
+      clearedKeys: allCleared,
+      customTotal: false,
+    });
     onChange("");
   }
 
@@ -161,31 +246,55 @@ export function EmsScorer({
             尚未填寫 EMS（大部分個案均需填寫）
           </Badge>
         )}
-        {calc.answeredCount > 0 ? (
+        {calc.isComplete ? (
           <span className="text-[11px] font-medium text-emerald-900">
-            已合算 {calc.answeredCount}/7 項（小計 {calc.total}/20
-            {missingTitles.length > 0 ? `；尚欠：${missingTitles.join("、")}` : " ✓ 7項齊全"}）
+            ✓ 7項齊全（合算 {calc.formatted}
+            {[
+              provenanceCounts.direct > 0 ? `評估帶入 ${provenanceCounts.direct} 項` : "",
+              provenanceCounts.estimated > 0 ? `臨床推算 ${provenanceCounts.estimated} 項` : "",
+              provenanceCounts.manual > 0 ? `手動微調 ${provenanceCounts.manual} 項` : "",
+            ]
+              .filter(Boolean)
+              .join("、")
+              ? `：${[
+                  provenanceCounts.direct > 0 ? `評估帶入 ${provenanceCounts.direct} 項` : "",
+                  provenanceCounts.estimated > 0 ? `臨床推算 ${provenanceCounts.estimated} 項` : "",
+                  provenanceCounts.manual > 0 ? `手動微調 ${provenanceCounts.manual} 項` : "",
+                ]
+                  .filter(Boolean)
+                  .join("、")}`
+              : ""}
+            ）
+          </span>
+        ) : calc.answeredCount > 0 ? (
+          <span className="text-[11px] font-medium text-amber-900">
+            已揀 {calc.answeredCount}/7 項（目前小計 {calc.total} 分；尚欠：{missingTitles.join("、")}，揀齊 7 項自動填入 /20）
           </span>
         ) : (
           <span className="text-[11px] text-muted-foreground">
-            點選下方 7 項 MCQ 即時自動加總成 X/20（亦會自動帶入上面已揀嘅轉移／平衡／步態）
+            按上方轉移／平衡／室內外步行自動推算齊 7 項並合算 X/20，點擊任何選項即可一鍵微調
           </span>
         )}
         <div className="ml-auto flex flex-wrap gap-1">
-          {calc.answeredCount > 0 && value.trim() !== calc.formatted ? (
+          {calc.isComplete && value.trim() !== calc.formatted ? (
             <Button
               size="sm"
               type="button"
               onClick={() => {
                 onFocusEms?.();
+                commitPerCaseState({
+                  manualScores,
+                  clearedKeys,
+                  customTotal: false,
+                });
                 onChange(calc.formatted);
               }}
             >
-              套用小計 {calc.formatted}
+              套用 7 項合算 {calc.formatted}
             </Button>
           ) : null}
           <Button size="sm" variant="outline" type="button" onClick={resetToAutoSuggested}>
-            同步上方評估並合算
+            重新按評估推算 7 項
           </Button>
           {value || calc.answeredCount > 0 ? (
             <Button size="sm" variant="outline" type="button" onClick={clearEms}>
@@ -203,12 +312,18 @@ export function EmsScorer({
           {EMS_ITEMS.map((item) => {
             const chosen = effectiveBreakdown[item.key];
             const isManual = typeof manualScores[item.key] === "number";
-            const isAuto = !isManual && typeof chosen === "number";
+            const autoSource = autoSources[item.key];
+            const isEstimated = !isManual && typeof chosen === "number" && autoSource === "estimated";
+            const isDirect = !isManual && typeof chosen === "number" && autoSource !== "estimated";
             return (
               <div
                 key={item.key}
                 className={`rounded border bg-white p-2 transition-colors ${
-                  typeof chosen === "number" ? "border-emerald-400" : "border-amber-300 bg-amber-50/30"
+                  typeof chosen === "number"
+                    ? isEstimated
+                      ? "border-amber-300"
+                      : "border-emerald-400"
+                    : "border-amber-300 bg-amber-50/30"
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between gap-1">
@@ -217,9 +332,19 @@ export function EmsScorer({
                     <span className="font-normal text-muted-foreground">({item.titleEn})</span>
                   </span>
                   <div className="flex items-center gap-1">
-                    {isAuto ? (
+                    {isManual ? (
+                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                        手動已選
+                      </span>
+                    ) : null}
+                    {isDirect ? (
                       <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-900">
-                        自動帶入
+                        評估帶入
+                      </span>
+                    ) : null}
+                    {isEstimated ? (
+                      <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-950">
+                        臨床推算（可微調）
                       </span>
                     ) : null}
                     <span className="text-[11px] font-bold text-emerald-800">
@@ -240,7 +365,9 @@ export function EmsScorer({
                           selected
                             ? isManual
                               ? "border-emerald-700 bg-emerald-700 font-semibold text-white"
-                              : "border-emerald-600 bg-emerald-600 font-medium text-white"
+                              : isEstimated
+                                ? "border-amber-600 bg-amber-600 font-medium text-white"
+                                : "border-emerald-600 bg-emerald-600 font-medium text-white"
                             : "border-border bg-slate-50 text-foreground hover:border-emerald-500 hover:bg-emerald-50"
                         }`}
                       >
@@ -266,7 +393,25 @@ export function EmsScorer({
               type="button"
               onClick={() => {
                 onFocusEms?.();
-                onChange(active ? "" : scoreText);
+                const nextText = active ? "" : scoreText;
+                if (nextText) {
+                  commitPerCaseState({
+                    manualScores,
+                    clearedKeys,
+                    customTotal: true,
+                  });
+                } else {
+                  const allCleared: Partial<Record<EmsItemKey, boolean>> = {};
+                  for (const item of EMS_ITEMS) {
+                    allCleared[item.key] = true;
+                  }
+                  commitPerCaseState({
+                    manualScores: {},
+                    clearedKeys: allCleared,
+                    customTotal: false,
+                  });
+                }
+                onChange(nextText);
               }}
               className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
                 active
@@ -280,10 +425,18 @@ export function EmsScorer({
         })}
         <Input
           className="ml-auto h-7 w-40 bg-white text-xs"
-          placeholder="總分（例如 15/20）"
+          placeholder="總分（例如 18/20）"
           value={value}
           onFocus={() => onFocusEms?.()}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            commitPerCaseState({
+              manualScores,
+              clearedKeys,
+              customTotal: Boolean(nextVal.trim()),
+            });
+            onChange(nextVal);
+          }}
         />
       </div>
 
