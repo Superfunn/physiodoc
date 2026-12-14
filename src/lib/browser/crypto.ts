@@ -1,4 +1,5 @@
 import type { BrowserSettings } from "@/lib/browser/settings";
+import type { AiMemoryStore } from "@/lib/workspace/ai-memory";
 
 export const SETTINGS_EXPORT_FORMAT = "physiodoc-settings-v1" as const;
 
@@ -11,6 +12,7 @@ export type ExportableSettingsData = {
   secretStorage: BrowserSettings["secretStorage"];
   xaiApiKey?: string;
   tasksKey?: string;
+  aiMemory?: AiMemoryStore;
 };
 
 export type PlainSettingsEnvelope = {
@@ -92,6 +94,7 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: nu
 export function pickExportableSettings(
   settings: BrowserSettings,
   includeSecrets: boolean,
+  aiMemory?: AiMemoryStore,
 ): ExportableSettingsData {
   const base: ExportableSettingsData = {
     config: { ...settings.config },
@@ -105,6 +108,9 @@ export function pickExportableSettings(
     base.xaiApiKey = settings.xaiApiKey;
     base.tasksKey = settings.tasksKey;
   }
+  if (aiMemory && (aiMemory.rules.length > 0 || aiMemory.examples.length > 0)) {
+    base.aiMemory = aiMemory;
+  }
   return base;
 }
 
@@ -112,8 +118,9 @@ export async function serializeSettingsExport(params: {
   settings: BrowserSettings;
   includeSecrets: boolean;
   passphrase?: string;
+  aiMemory?: AiMemoryStore;
 }): Promise<SettingsEnvelope> {
-  const data = pickExportableSettings(params.settings, params.includeSecrets);
+  const data = pickExportableSettings(params.settings, params.includeSecrets, params.aiMemory);
   const exportedAt = new Date().toISOString();
   const passphrase = params.passphrase?.trim() ?? "";
 

@@ -69,6 +69,8 @@ export type CaseSession = {
   batchStage: BatchJobStage;
   batchMessage?: string;
   aiGeneratedAt?: number;
+  aiBaselineFields?: PastedField[];
+  aiBaselineExercises?: CasePlanItem[];
   exportedAt?: number;
   patientIdentityHash?: string;
   lastRunToken?: string;
@@ -203,6 +205,19 @@ export function cloneCaseSessionSnapshot(session: CaseSession): CaseSession {
           items: session.exercisePlan.items.map((item) => ({ ...item })),
         }
       : null,
+    ...(session.aiBaselineFields
+      ? {
+          aiBaselineFields: session.aiBaselineFields.map((field) => ({
+            ...field,
+            ...(field.suggestedOptions ? { suggestedOptions: [...field.suggestedOptions] } : {}),
+          })),
+        }
+      : {}),
+    ...(session.aiBaselineExercises
+      ? {
+          aiBaselineExercises: session.aiBaselineExercises.map((item) => ({ ...item })),
+        }
+      : {}),
     blocks: (session.blocks ?? []).map((b) => ({ ...b })),
     patientIdentityHash: computeSessionPatientIdentityHash(session),
   };

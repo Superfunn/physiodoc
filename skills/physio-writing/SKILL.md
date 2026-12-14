@@ -47,6 +47,15 @@
 - EMS（Elderly Mobility Scale，滿分 20 分）：7 個項目包括躺至坐（0–2）、坐至躺（0–2）、坐至企（0–3）、站立平衡（0–3）、步態（0–3）、6 米計時步行（0–3）、功能性前伸（0–4），格式寫作 `EMS: X/20`。
 - HBT refused 運動圖略過規則：若會診說明、日曆標題或 `Mx` 見到 `HBT refused`／`Refused HBT`（或病人拒絕 HBT，如 `拒絕 HBT`、`唔做 HBT`、`唔要 HBT`），唔洗 proceed 去生成運動紙或 LOAD 運動圖（`運動紙 / 運動圖`）。
 
+### 歷史風格蒸餾規則
+- `Premobid` 慣用短句（依出現頻率）：`unaided outdoor walker`、`outdoor walker with stick`、`outdoor walker without aid`、`indoor walker with stick`、`outdoor walker with shopping trolley`、`indoor walker with quad`。
+- `ROM` 慣用短句：正常寫 `full`；如單側輕微屈曲不足寫 `full except Rt hip flex 20' lag` 或 `full except Lt hip flex 20' lag`；功能性足夠寫 `functional`。
+- `Power`（MMT）慣用格式：雙側對稱寫 `UL:4+ ; LL: 4+`、`UL:4+ ; LL: 4`、`UL:4 ; LL: 4`、`UL:4 ; LL: 4-`、`UL:5 ; LL: 4+`（單側偏癱則用中風 6 關節格式或註明左右）。
+- `Indoor` 步行慣用短句：`independent without aid`、`independent without aid, fair stability`、`independent with stick`、`independent with frame`、`independent with quad`、`independent with rollator`；需監督／協助則寫 `SBA with stick/frame`、`1 mild A with frame` 等。
+- `Outdoor` 慣用短句：`WC`（最常見）、`SBA with stick`、`independent with stick`、`SBA with quad`、`independent without aid`、`no attempt`。
+- `Sitting balance` 優先用 `sat`（其次 `fair`、`poor`）；`Standing balance` 優先用 `fair` 或 `poor`（其次 `sat`），靜態與動態分欄各填單一詞。
+- `Mx` 常用項目以 `; ` 連接：`Strengthening ex taught`、`Fall prevention education`、`Pain management education`、`Walking aids suggestion`、`For HBT 4 sessions` / `6 sessions` / `8 sessions` / `2 sessions` 或 `HBT refused`（只在原文有明確 HBT 堂數或拒絕時才填）。
+
 ### 中英縮寫偏好
 - HPI
 - PMHx
@@ -78,6 +87,13 @@
 
 ### 派發與載入規則
 - 若見到 `HBT refused`／`Refused HBT`（或病人拒絕 HBT），唔洗 proceed 去生成運動紙或 LOAD 運動圖（除非治療師手動展開範本運動圖庫揀選）。
+
+### 運動分級與安全規則
+- 臥床／MFAC Lyer／Bedbound 病人（歷史 100% 床上運動）：只派 `(仰臥)`／`(仰卧)` 床上運動，例如 `提腿(仰卧)`、`髖屈運動(仰卧)`、`髖關節伸展運動(仰臥)`、`上肢肌肉鍛鍊運動(仰臥)`、`腳腕屈伸拉筋(仰臥)`、`腰部左右搖擺(仰臥)`、`拉直膝關節(仰臥)`；嚴禁派任何 `(站)` 站立或步行運動。
+- 坐椅級／MFAC Sitter／未能獨立站立病人：只派 `(仰臥)` 或 `(坐)` 位運動（如 `踢腿(坐)`、`上肢肌肉鍛鍊運動(坐)`、`提腿/髖屈強化(坐)`、`軀幹前伸(坐)`）；嚴禁派 `(站)` 站立深蹲、腳尖站立或站立平衡訓練。
+- 需他人扶行／MFAC III–IV 較弱病人：主力派 `(坐)` 位及 `(仰臥)` 強化運動，起身訓練只派 `坐 <> 站 (助行架借力)` 或 `助行架步行`，不可派無扶手站立深蹲、腳尖站立或單腳／合腳平衡。
+- 中風（Stroke / CVA / 偏癱）分層原則：中風較弱個案（MFAC Lyer/Sitter/III/IV、患側肌力 ≤2/5、站立平衡 poor 或轉移需人扶）優先派 `(仰臥)` 床上活動／拉筋、`(坐)` 位訓練及 `坐 <> 站 (助行架借力)`，切勿套用高難度 `(站)` 站立深蹲／腳尖站立／站立平衡；只有 MFAC V–VII 且站立穩定之中風個案，才可加入扶穩固物站立訓練。
+- 使用助行架（Frame / Rollator）或 Standing balance poor 病人：優先以 `(坐)` 位強化＋`坐 <> 站 (助行架借力)` 為主；NWB／TDWB 限制負重病人嚴禁派雙腳負重站立動作。
 
 ### 主標題骨架
 1. 次序

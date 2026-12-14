@@ -4,9 +4,15 @@ import { skillExampleLines } from "@/lib/docx/progress";
 import type { PairedCase } from "@/lib/history/pair";
 import { guardLocal } from "@/lib/http/local-request";
 import { appendOfficeDiagnosticLog, classifyOfficeError } from "@/lib/office/diagnostics";
+import {
+  extractSkillRulesForPrompt,
+  formatRulesForPrompt,
+  retrieveMemoryExamplesAsPairedCases,
+  selectMemoryRulesForScope,
+} from "@/lib/workspace/ai-memory";
 import { draftProgress } from "@/lib/workspace/draft";
 import type { CaseFacts } from "@/lib/workspace/facts";
-import { skillState } from "@/lib/workspace/store";
+import { loadLocalAiMemory, skillState } from "@/lib/workspace/store";
 
 let cachedPaired: { mtimeMs: number; value: PairedCase[] } | null = null;
 
@@ -16,13 +22,22 @@ export async function POST(request: Request) {
   const body = (await request.json()) as { facts?: CaseFacts; note?: string; labels?: string[] };
   if (!body.facts || !Array.isArray(body.labels)) return Response.json({ error: "草稿資料不完整" }, { status: 400 });
   try {
-    const [skill, similarCases] = await Promise.all([skillState(), readPairedCases()]);
+    const [skill, similarCases, aiMemory] = await Promise.all([
+      skillState(),
+      readPairedCases(),
+      loadLocalAiMemory(),
+    ]);
+    const skillRules = extractSkillRulesForPrompt(skill.markdown).progressRules;
+    const memoryRules = formatRulesForPrompt(selectMemoryRulesForScope(aiMemory, "progress"));
+    const memoryExamples = retrieveMemoryExamplesAsPairedCases(aiMemory, body.note ?? "", 3);
     return Response.json(await draftProgress({
       facts: body.facts,
       note: body.note ?? "",
       labels: body.labels,
       examples: skillExampleLines(skill.markdown),
-      similarCases,
+      skillRules,
+      memoryRules,
+      similarCases: [...memoryExamples, ...similarCases],
       signal: request.signal,
     }));
   } catch (error) {

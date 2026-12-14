@@ -2,6 +2,11 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { readLocalConfig, type LocalConfig } from "@/lib/config";
 import { exerciseNamesInDocx, type TemplateMetaFile } from "@/lib/docx/sanitize";
+import {
+  emptyAiMemoryStore,
+  normalizeAiMemoryStore,
+  type AiMemoryStore,
+} from "@/lib/workspace/ai-memory";
 import { buildOrderedProgressLabels } from "@/lib/workspace/progress-labels";
 import { getProgressFieldMeta, sortProgressFields, sortProgressLabels, type ProgressFieldMeta } from "@/lib/workspace/progress-order";
 
@@ -108,4 +113,23 @@ export function safeDocxName(fileName: string): string | null {
   if (!/^[^/\\]+\.docx$/i.test(fileName)) return null;
   if (fileName.includes("..")) return null;
   return fileName;
+}
+
+export async function loadLocalAiMemory(): Promise<AiMemoryStore> {
+  try {
+    const raw = await readFile(localDataPath("ai-memory.json"), "utf8");
+    return normalizeAiMemoryStore(JSON.parse(raw));
+  } catch {
+    return emptyAiMemoryStore();
+  }
+}
+
+export async function saveLocalAiMemory(store: AiMemoryStore): Promise<AiMemoryStore> {
+  const normalized: AiMemoryStore = {
+    ...normalizeAiMemoryStore(store),
+    updatedAt: new Date().toISOString(),
+  };
+  await mkdir(localDataPath(), { recursive: true });
+  await writeFile(localDataPath("ai-memory.json"), JSON.stringify(normalized, null, 2), "utf8");
+  return normalized;
 }

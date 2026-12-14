@@ -63,6 +63,8 @@ export async function draftProgress(input: {
   note: string;
   labels: string[];
   examples?: string[];
+  skillRules?: string[];
+  memoryRules?: string[];
   similarCases?: PairedCase[];
   env?: EnvInput;
   fetchImpl?: typeof fetch;
@@ -95,6 +97,12 @@ export async function draftProgress(input: {
         "你只可根據 <CURRENT_PATIENT_FACTS_ONLY> 與 <CURRENT_PATIENT_NOTE_ONLY> 區塊內今日病人的文字填寫欄位與 evidenceSnippet。<STYLE_EXAMPLES_NEVER_COPY_FACTS> 區塊（如有）屬於其他歷史病人，只示範英文臨床短句格式與縮寫風格；絕對不可把 <STYLE_EXAMPLES_NEVER_COPY_FACTS> 內的居住情況（Live...）、PMHx、HPI、跌倒史、EMS/MFAC/Power 分數、助行器或任何事實抄到今日這位病人！每次診症都是全新獨立評估。",
         "evidenceSnippet 必須是 <CURRENT_PATIENT_NOTE_ONLY> 遮罩後原文的連續片段，保持原文語言，絕對不可引用歷史範本文字。",
         input.examples?.length ? `治療師常用句：${input.examples.join("；")}` : "",
+        input.skillRules?.length
+          ? `【歷史風格與 SKILL.md 規則】：\n${input.skillRules.map((rule) => `- ${rule}`).join("\n")}`
+          : "",
+        input.memoryRules?.length
+          ? `【治療師個人寫作記憶規則（高優先級，除安全規則外必須優先遵從）】：\n${input.memoryRules.map((rule) => `- ${rule}`).join("\n")}`
+          : "",
       ]
         .filter(Boolean)
         .join("\n"),

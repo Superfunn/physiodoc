@@ -1,5 +1,12 @@
 import { readEnv, type EnvInput } from "@/lib/env/check";
 import { completeXaiChatJson, type ReasoningEffort } from "@/lib/xai/request";
+import type { AiMemoryExample } from "@/lib/workspace/ai-memory";
+import {
+  analyzePatientExerciseSafety,
+  applyExerciseCapabilityGuard,
+  EXERCISE_CAPABILITY_PROMPT_RULES,
+  filterCandidateBlocksForSafety,
+} from "@/lib/workspace/exercise-safety";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { summariseMask } from "@/lib/workspace/mask-summary";
 import type { CaseFacts } from "@/lib/workspace/facts";
@@ -93,6 +100,9 @@ export async function planExerciseSheet(input: {
   pairs?: Array<{ a: string; b: string; count: number; sameTemplate: boolean }>;
   doses?: Array<{ blockId: string; dose: string; count: number }>;
   similarExercises?: Array<{ exercises: Array<{ blockId: string; dose: string }> }>;
+  skillRules?: string[];
+  memoryRules?: string[];
+  memoryExamples?: AiMemoryExample[];
   env?: EnvInput;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -109,10 +119,17 @@ export async function planExerciseSheet(input: {
   }
   const env = input.env ?? readEnv(process.env);
   if (!env.xaiApiKey) return { offline: true };
+  const safetyProfile = analyzePatientExerciseSafety({
+    progressText: [input.note, input.progressText].filter(Boolean).join("\n"),
+    diagnosis: input.facts.diagnosis,
+    weightBearing: input.facts.weightBearing,
+    contraindications: input.facts.contraindications,
+  });
   if (input.blocks && input.blocks.length > 0) {
-    const blocks = blocksForDraft(input.blocks, input.pairs ?? [], input.similarExercises ?? []);
+    const safeCandidates = filterCandidateBlocksForSafety(input.blocks, safetyProfile);
+    const blocks = blocksForDraft(safeCandidates, input.pairs ?? [], input.similarExercises ?? []);
     if (blocks.length === 0) return { offline: false, items: [] };
-    return planFromBlocks({ ...input, blocks }, env);
+    return planFromBlocks({ ...input, blocks, safetyProfile }, env);
   }
   const allowed = new Map(input.exercises.map((name) => [name.trim(), name.trim()]));
   if (allowed.size === 0) return { offline: false, items: [] };
@@ -125,12 +142,32 @@ export async function planExerciseSheet(input: {
         "你只可從母版已有的動作名稱中挑選，名稱必須逐字複製，不可新增、改名或描述新圖片。",
         "按病人情況調整次數/時間，用中文短句，例如「左腳 10 次」或「左右各 8 次」。不適合的動作不要選。",
         "若紀錄前半部為複製自病歷的舊狀態、後半部為治療師最新更新，必須以後面最新功能／步行／平衡／肌力狀態為最高權重來選動作與劑量。",
-        "不可寫共幾次、每星期幾次或總節數。母版少於 4 個動作就全部保留，只改次數。",
-      ].join("\n"),
+        "不可寫共幾次、每星期幾次或總節數。母版少於 4 個動作就全部保留，只改次數（安全禁忌動作除外）。",
+        EXERCISE_CAPABILITY_PROMPT_RULES,
+        input.skillRules?.length
+          ? `【SKILL.md 運動處方規則】：\n${input.skillRules.map((rule) => `- ${rule}`).join("\n")}`
+          : "",
+        input.memoryRules?.length
+          ? `【治療師個人運動記憶規則（高優先級）】：\n${input.memoryRules.map((rule) => `- ${rule}`).join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     },
     {
       role: "user",
-      content: `患側：${input.facts.side}\n負重：${input.facts.weightBearing}\n診斷：${input.facts.diagnosis}\n禁忌：${input.facts.contraindications}\n紀錄：${summary.masked}\n母版動作：${[...allowed.values()].join("、")}`,
+      content: [
+        `患側：${input.facts.side}`,
+        `負重：${input.facts.weightBearing}`,
+        `診斷：${input.facts.diagnosis}`,
+        `禁忌：${input.facts.contraindications}`,
+        `系統能力分級評估：tier=${safetyProfile.tier}${safetyProfile.isStroke ? "（中風個案）" : ""}${safetyProfile.reasons.length ? `；依據=${safetyProfile.reasons.join("、")}` : ""}`,
+        `紀錄：${summary.masked}`,
+        `母版動作：${[...allowed.values()].join("、")}`,
+        formatMemoryExerciseExamples(input.memoryExamples),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     },
   ], SCHEMA, input.signal);
   const parsed = JSON.parse(content) as { items?: ExerciseAdjustment[] };
@@ -143,7 +180,22 @@ export async function planExerciseSheet(input: {
     used.add(name);
     items.push({ name, dose });
   }
-  return { offline: false, items };
+  const safeItems = applyExerciseCapabilityGuard(items, safetyProfile);
+  return { offline: false, items: safeItems };
+}
+
+function formatMemoryExerciseExamples(examples?: ReadonlyArray<AiMemoryExample>): string {
+  if (!examples || examples.length === 0) return "";
+  const lines = examples
+    .filter((ex) => ex.exercisesCorrected && ex.exercisesCorrected.length > 0)
+    .map((ex, idx) => {
+      const exList = (ex.exercisesCorrected ?? [])
+        .map((e) => `${e.name}${e.dose ? `(${e.dose})` : ""}${e.laterality ? `[${e.laterality}]` : ""}`)
+        .join("；");
+      return `範例 ${idx + 1} [${ex.tags.join(", ") || "一般"}]：${ex.note ? `治療師指正「${ex.note}」→ ` : ""}實際派出：${exList}`;
+    });
+  if (lines.length === 0) return "";
+  return `治療師過往修改示範（僅供配對思路參考，勿照抄其他病人事實）：\n${lines.join("\n")}`;
 }
 
 async function planFromBlocks(
@@ -154,6 +206,10 @@ async function planFromBlocks(
     pairs?: Array<{ a: string; b: string; count: number; sameTemplate: boolean }>;
     doses?: Array<{ blockId: string; dose: string; count: number }>;
     similarExercises?: Array<{ exercises: Array<{ blockId: string; dose: string }> }>;
+    skillRules?: string[];
+    memoryRules?: string[];
+    memoryExamples?: AiMemoryExample[];
+    safetyProfile: ReturnType<typeof analyzePatientExerciseSafety>;
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
   },
@@ -176,7 +232,16 @@ async function planFromBlocks(
         "參考相似個案實際派出的組合，以及經常一起出現的動作。次數用中文短句，不可寫共幾次或每星期幾次。",
         "若紀錄前半部為複製自病歷的舊狀態、後半部為治療師最新更新，必須以後面最新功能／步行／平衡／肌力狀態為最高權重來挑選動作組合與劑量。",
         "laterality 只可是空字串、L、R 或 Bilateral。次數優先用該動作的常見次數。",
-      ].join("\n"),
+        EXERCISE_CAPABILITY_PROMPT_RULES,
+        input.skillRules?.length
+          ? `【SKILL.md 運動處方規則】：\n${input.skillRules.map((rule) => `- ${rule}`).join("\n")}`
+          : "",
+        input.memoryRules?.length
+          ? `【治療師個人運動記憶規則（高優先級，必須優先遵從）】：\n${input.memoryRules.map((rule) => `- ${rule}`).join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     },
     {
       role: "user",
@@ -185,6 +250,8 @@ async function planFromBlocks(
         `患側：${input.facts.side}`,
         `負重：${input.facts.weightBearing}`,
         `診斷：${input.facts.diagnosis}`,
+        `禁忌：${input.facts.contraindications}`,
+        `系統能力分級評估：tier=${input.safetyProfile.tier}${input.safetyProfile.isStroke ? "（中風個案）" : ""}${input.safetyProfile.severeLimbWeakness ? "（嚴重肌力不足）" : ""}${input.safetyProfile.reasons.length ? `；依據=${input.safetyProfile.reasons.join("、")}` : ""}`,
         `紀錄：${summary.masked}`,
         "</CURRENT_PATIENT_PROFILE_ONLY>",
         "<REFERENCE_CATALOG_AND_PATTERNS>",
@@ -194,8 +261,11 @@ async function planFromBlocks(
         `相似個案組合：${similar
           .map((item) => item.exercises.map((exercise) => `${names.get(exercise.blockId) ?? exercise.blockId} ${exercise.dose}`).join("；"))
           .join(" | ")}`,
+        formatMemoryExerciseExamples(input.memoryExamples),
         "</REFERENCE_CATALOG_AND_PATTERNS>",
-      ].join("\n"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     },
   ], BLOCK_SCHEMA, input.signal);
   const parsed = JSON.parse(content) as { items?: Array<{ blockId?: string; dose?: string; laterality?: string }> };
@@ -209,7 +279,8 @@ async function planFromBlocks(
     const laterality = item.laterality === "L" || item.laterality === "R" || item.laterality === "Bilateral" ? item.laterality : "";
     items.push({ name: block.displayName || block.blockId, dose, blockId: block.blockId, laterality });
   }
-  return { offline: false, items };
+  const safeItems = applyExerciseCapabilityGuard(items, input.safetyProfile, input.blocks);
+  return { offline: false, items: safeItems };
 }
 
 async function complete(

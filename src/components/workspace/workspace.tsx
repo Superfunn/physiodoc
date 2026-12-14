@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Archive, Calendar, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, ShieldAlert, Sparkles, Upload, UserCheck } from "lucide-react";
+import { AlertTriangle, Archive, Brain, Calendar, Check, ChevronDown, ChevronUp, FolderOpen, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, ShieldAlert, Sparkles, Upload, UserCheck } from "lucide-react";
 import { ExerciseThumbnail } from "@/components/exercise/exercise-thumbnail";
 import { TemplateExerciseGallery, type GalleryCatalogBlock } from "@/components/exercise/template-exercise-gallery";
+import { AiMemoryDialog } from "@/components/workspace/ai-memory-dialog";
 import { BatchQueueBar } from "@/components/workspace/batch-queue-bar";
 import { EmsScorer, type EmsScorerPerCaseState } from "@/components/workspace/ems-scorer";
 import { StrokePowerPicker } from "@/components/workspace/stroke-power-picker";
@@ -14,9 +15,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import type { AssetsPackInfo } from "@/lib/browser/assets-db";
 import type { BrowserSettings } from "@/lib/browser/settings";
 import {
+  fetchClientAiMemory,
   fetchClientCalendar,
   fetchClientCatalog,
   fetchClientStatus,
@@ -30,6 +31,13 @@ import {
   saveClientTemplateMeta,
   setUploadedCalendarSource,
 } from "@/lib/client/service";
+import {
+  computeFeedbackDiff,
+  emptyAiMemoryStore,
+  formatRulesForPrompt,
+  selectMemoryRulesForScope,
+  type AiMemoryStore,
+} from "@/lib/workspace/ai-memory";
 import { isStaticMode } from "@/lib/runtime/mode";
 import {
   buildCombinedProgressNotesText,
@@ -70,7 +78,6 @@ import type { Posture, TemplateSide, WeightBearing } from "@/lib/consistency/che
 import { buildStructuredRemarks, SAFETY_SENTENCE } from "@/lib/docx/remarks";
 import type { TemplateMetaFile } from "@/lib/docx/sanitize";
 import {
-  applyEquipmentToInstructionText,
   BAND_COLOR_OPTIONS,
   type BandColorChoice,
   SANDBAG_WEIGHT_OPTIONS,
@@ -78,6 +85,16 @@ import {
   sanitizeBandColorChoice,
   sanitizeSandbagWeightChoice,
 } from "@/lib/exercise/equipment";
+import {
+  formatDefaultEditableDescription,
+  hongKongTime,
+  isActiveSessionEditorEqual,
+  migrateLegacyBalanceFields,
+  templateMismatch,
+  uncertainLabels,
+  type CatalogPair,
+  type WorkspaceStatus,
+} from "@/lib/workspace/editor-helpers";
 import { createCustomExerciseBlockId, isCustomExerciseBlockId } from "@/lib/exercise/types";
 import { cn } from "@/lib/utils";
 import type { CalendarListItem } from "@/lib/workspace/calendar-list";
@@ -124,23 +141,6 @@ import {
 } from "@/lib/workspace/progress-options";
 import { getProgressFieldMeta, sortProgressFields, sortProgressLabels } from "@/lib/workspace/progress-order";
 
-type Status = {
-  aiReady: boolean;
-  calendarConfigured: boolean;
-  skill: "ready" | "draft" | "missing";
-  labels: string[];
-  config: LocalConfig;
-  staticMode?: boolean;
-  assetsInfo?: AssetsPackInfo | null;
-};
-
-type CatalogPair = {
-  a: string;
-  b: string;
-  count: number;
-  sameTemplate: boolean;
-};
-
 const SIDES: TemplateSide[] = ["Any", "L", "R", "Bilateral"];
 const WEIGHTS: WeightBearing[] = ["未指定", "NWB", "TDWB", "PWB", "FWB"];
 const POSTURES: Posture[] = ["Lying", "Sitting", "Standing"];
@@ -154,38 +154,8 @@ const EDITOR_SLOT_THEMES = [
   { pill: "bg-purple-700 text-white", bar: "border-purple-300 bg-purple-50/95 text-purple-950" },
 ] as const;
 
-function isActiveSessionEditorEqual(existing: CaseSession | undefined, next: CaseSession): boolean {
-  if (!existing) return false;
-  return (
-    existing.id === next.id &&
-    existing.facts === next.facts &&
-    existing.titleRaw === next.titleRaw &&
-    existing.note === next.note &&
-    existing.uncertain === next.uncertain &&
-    existing.fields === next.fields &&
-    existing.emsManualScores === next.emsManualScores &&
-    existing.emsClearedKeys === next.emsClearedKeys &&
-    Boolean(existing.emsCustomTotal) === Boolean(next.emsCustomTotal) &&
-    existing.customHbtCount === next.customHbtCount &&
-    existing.customPendingText === next.customPendingText &&
-    existing.resolvedHistory === next.resolvedHistory &&
-    existing.expandedMcLabels === next.expandedMcLabels &&
-    existing.selectedFile === next.selectedFile &&
-    existing.exercisePlan === next.exercisePlan &&
-    existing.replaceIndex === next.replaceIndex &&
-    existing.bandColor === next.bandColor &&
-    existing.sandbagWeight === next.sandbagWeight &&
-    (existing.exerciseRemark ?? "") === (next.exerciseRemark ?? "") &&
-    existing.pasted === next.pasted &&
-    existing.dirty === next.dirty &&
-    existing.conflictAck === next.conflictAck &&
-    existing.exportError === next.exportError &&
-    existing.blocks === next.blocks
-  );
-}
-
 export function Workspace() {
-  const [status, setStatus] = useState<Status | null>(null);
+  const [status, setStatus] = useState<WorkspaceStatus | null>(null);
   const [loadError, setLoadError] = useState("");
   const [facts, setFacts] = useState<CaseFacts>(() => emptyFacts(""));
   const factsRef = useRef<CaseFacts>(facts);
@@ -254,6 +224,9 @@ export function Workspace() {
   const [busyByCase, setBusyByCase] = useState<Record<string, string>>({});
   const [emsWarningPending, setEmsWarningPending] = useState<{ progressOnly: boolean; acknowledge: boolean } | null>(null);
   const [strokePowerOpenCaseId, setStrokePowerOpenCaseId] = useState<string | null>(null);
+  const [aiMemory, setAiMemory] = useState<AiMemoryStore>(() => emptyAiMemoryStore());
+  const [aiMemoryOpen, setAiMemoryOpen] = useState(false);
+  const [aiMemoryTab, setAiMemoryTab] = useState<"feedback" | "manage">("feedback");
 
   // Multi-Case Batch State
   const [activeCaseId, setActiveCaseId] = useState<string>(() => "manual:initial");
@@ -448,8 +421,30 @@ export function Workspace() {
     void refreshTemplates();
     void refreshCalendar(today.iso);
     void refreshCatalog();
+    void fetchClientAiMemory().then(setAiMemory);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const activeSessionRecord = sessionsById[activeCaseId];
+  const activeFeedbackDiff = useMemo(
+    () =>
+      computeFeedbackDiff({
+        baselineFields: activeSessionRecord?.aiBaselineFields,
+        currentFields: fields,
+        baselineExercises: activeSessionRecord?.aiBaselineExercises,
+        currentExercises: exercisePlan?.items ?? [],
+      }),
+    [
+      activeSessionRecord?.aiBaselineFields,
+      activeSessionRecord?.aiBaselineExercises,
+      fields,
+      exercisePlan,
+    ],
+  );
+  const enabledAiMemoryRulesCount = useMemo(
+    () => aiMemory.rules.filter((r) => r.enabled).length,
+    [aiMemory.rules],
+  );
 
   const labels = useMemo(() => {
     const base = status?.labels ?? [];
@@ -763,6 +758,8 @@ export function Workspace() {
       batchStage: existing?.batchStage ?? "idle",
       batchMessage: existing?.batchMessage,
       aiGeneratedAt: existing?.aiGeneratedAt,
+      aiBaselineFields: existing?.aiBaselineFields,
+      aiBaselineExercises: existing?.aiBaselineExercises,
       exportedAt: existing?.exportedAt,
       lastRunToken: existing?.lastRunToken,
       patientIdentityHash: computePatientIdentityHash({
@@ -857,6 +854,8 @@ export function Workspace() {
         batchStage: existing?.batchStage ?? "idle",
         batchMessage: existing?.batchMessage,
         aiGeneratedAt: existing?.aiGeneratedAt,
+        aiBaselineFields: existing?.aiBaselineFields,
+        aiBaselineExercises: existing?.aiBaselineExercises,
         exportedAt: existing?.exportedAt,
         lastRunToken: existing?.lastRunToken,
         patientIdentityHash: computePatientIdentityHash({
@@ -1300,6 +1299,10 @@ export function Workspace() {
             emsCustomTotal: false,
             exportError: "",
             aiGeneratedAt: Date.now(),
+            aiBaselineFields: nextFields.map((f) => ({
+              ...f,
+              ...(f.suggestedOptions ? { suggestedOptions: [...f.suggestedOptions] } : {}),
+            })),
           },
           () => {
             setResolvedHistory({});
@@ -1383,11 +1386,12 @@ export function Workspace() {
         };
         const noItems = plan.items.length === 0;
         const hint = noItems ? "未有建議動作。可以在下方「範本運動圖庫」直接點選。" : "";
+        const baselineItems = plan.items.map((item) => ({ ...item }));
         writeCaseResult(
           targetCaseId,
           noItems
-            ? { exercisePlan: plan, exportError: hint, batchStage: "ready" }
-            : { exercisePlan: plan, batchStage: "ready" },
+            ? { exercisePlan: plan, aiBaselineExercises: baselineItems, exportError: hint, batchStage: "ready" }
+            : { exercisePlan: plan, aiBaselineExercises: baselineItems, batchStage: "ready" },
           () => {
             setExercisePlan(plan);
             if (noItems) {
@@ -1484,7 +1488,13 @@ export function Workspace() {
     };
     const noItems = plan.items.length === 0;
     const hint = "未有建議動作。可以在下方「範本運動圖庫」直接點選。";
-    writeCaseResult(targetCaseId, noItems ? { exercisePlan: plan, exportError: hint } : { exercisePlan: plan }, () => {
+    const baselineItems = plan.items.map((item) => ({ ...item }));
+    writeCaseResult(
+      targetCaseId,
+      noItems
+        ? { exercisePlan: plan, aiBaselineExercises: baselineItems, exportError: hint }
+        : { exercisePlan: plan, aiBaselineExercises: baselineItems },
+      () => {
       setExercisePlan(plan);
       if (noItems) {
         setExportError(hint);
@@ -1947,6 +1957,11 @@ export function Workspace() {
           batchStage: "ready",
           batchMessage: update.message,
           aiGeneratedAt: Date.now(),
+          aiBaselineFields: nextFields.map((f) => ({
+            ...f,
+            ...(f.suggestedOptions ? { suggestedOptions: [...f.suggestedOptions] } : {}),
+          })),
+          aiBaselineExercises: nextPlan.items.map((it) => ({ ...it })),
           lastRunToken: update.runToken,
         };
         return { ...prev, [update.caseId]: updatedSession };
@@ -2050,7 +2065,11 @@ export function Workspace() {
     const isolatedCasesToRun = casesToRun.map((c) => cloneCaseSessionSnapshot(c));
 
     if (!status?.aiReady) {
-      const promptText = buildClipboardPromptForCases(isolatedCasesToRun, labels);
+      const promptText = buildClipboardPromptForCases(
+        isolatedCasesToRun,
+        labels,
+        formatRulesForPrompt(selectMemoryRulesForScope(aiMemory, "progress")),
+      );
       try {
         await navigator.clipboard.writeText(promptText);
         showCopiedHint(`已複製 ${isolatedCasesToRun.length} 個個案的 AI 提示詞到剪貼簿`);
@@ -2397,6 +2416,22 @@ export function Workspace() {
               開啟多案工作列
             </Button>
           ) : null}
+          <Button
+            variant="outline"
+            onClick={() => {
+              setAiMemoryTab(activeFeedbackDiff.totalChangeCount > 0 ? "feedback" : "manage");
+              setAiMemoryOpen(true);
+            }}
+            title="開啟 AI 寫作與運動記憶（教 AI 記住今次修改、管理規則與多機同步）"
+          >
+            <Brain className="h-3.5 w-3.5 text-primary" />
+            AI 記憶{enabledAiMemoryRulesCount > 0 ? ` (${enabledAiMemoryRulesCount})` : ""}
+            {activeFeedbackDiff.totalChangeCount > 0 ? (
+              <span className="ml-1 rounded-full bg-primary/15 px-1.5 py-0 text-[10px] font-semibold text-primary">
+                {activeFeedbackDiff.totalChangeCount} 改動
+              </span>
+            ) : null}
+          </Button>
           <Button
             variant="outline"
             onClick={clearCase}
@@ -4640,6 +4675,7 @@ export function Workspace() {
                   onSettingsSaved={async () => {
                     await refreshStatus();
                     await refreshCalendar(calendarDate || todayInHongKong().iso);
+                    setAiMemory(await fetchClientAiMemory());
                   }}
                 />
               ) : null}
@@ -4653,49 +4689,24 @@ export function Workspace() {
           ) : null}
         </DialogContent>
       </Dialog>
+
+      <AiMemoryDialog
+        open={aiMemoryOpen}
+        caseKey={activeCaseId}
+        initialTab={aiMemoryTab}
+        onOpenChange={setAiMemoryOpen}
+        aiReady={Boolean(status?.aiReady)}
+        memory={aiMemory}
+        onMemoryChange={setAiMemory}
+        facts={facts}
+        note={note}
+        baselineFields={activeSessionRecord?.aiBaselineFields}
+        currentFields={fields}
+        baselineExercises={activeSessionRecord?.aiBaselineExercises}
+        currentExercises={exercisePlan?.items ?? []}
+      />
     </main>
   );
-}
-
-function formatDefaultEditableDescription(
-  title: string,
-  rawExtractedText: string,
-  equipment: { bandColor: BandColorChoice; sandbagWeight: SandbagWeightChoice },
-): string {
-  const cleanTitle = title.trim();
-  const adjusted = applyEquipmentToInstructionText(rawExtractedText.trim(), equipment).trim();
-  if (!adjusted) return cleanTitle;
-  if (!cleanTitle || adjusted === cleanTitle) return adjusted;
-  if (adjusted.startsWith(cleanTitle)) {
-    const rest = adjusted.slice(cleanTitle.length).trim();
-    return rest ? `${cleanTitle}\n${rest}` : cleanTitle;
-  }
-  return `${cleanTitle}\n${adjusted}`;
-}
-
-function templateMismatch(
-  side: CaseFacts["side"],
-  weight: CaseFacts["weightBearing"],
-  template: TemplateMetaFile,
-): boolean {
-  if (side === "左" && template.side === "R") return true;
-  if (side === "右" && template.side === "L") return true;
-  if (weight !== "未指定" && template.minWeightBearing !== "未指定") {
-    const order = ["NWB", "TDWB", "PWB", "FWB"];
-    if (order.indexOf(weight) < order.indexOf(template.minWeightBearing)) return true;
-  }
-  return false;
-}
-
-function uncertainLabels(parsed: ReturnType<typeof parseCalendarTitle>): string[] {
-  const pairs: Array<[string, { uncertain: boolean }]> = [
-    ["機構", parsed.orgCode],
-    ["類別", parsed.categoryLetter],
-    ["編號", parsed.caseNumber],
-    ["姓名", parsed.name],
-    ["地址", parsed.address],
-  ];
-  return pairs.filter(([, field]) => field.uncertain).map(([label]) => label);
 }
 
 function Field({
@@ -4784,89 +4795,4 @@ function MetaEditor({
       </Button>
     </div>
   );
-}
-
-function hongKongTime(iso: string): string {
-  return new Intl.DateTimeFormat("zh-HK", {
-    timeZone: "Asia/Hong_Kong",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date(iso));
-}
-
-function splitCombinedBalanceValue(raw: string): { staticVal: string; dynamicVal: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { staticVal: "", dynamicVal: "" };
-  const staticMatch = trimmed.match(/([a-z0-9+\-/ ]+?)\s*\(\s*static\s*\)/i);
-  const dynamicMatch = trimmed.match(/([a-z0-9+\-/ ]+?)\s*\(\s*dynamic\s*\)/i);
-  if (staticMatch || dynamicMatch) {
-    return {
-      staticVal: (staticMatch?.[1] ?? "").replace(/^[;,\s]+/, "").trim(),
-      dynamicVal: (dynamicMatch?.[1] ?? "").replace(/^[;,\s]+/, "").trim(),
-    };
-  }
-  const colonStatic = trimmed.match(/static\s*[:：]\s*([^;\n]+)/i);
-  const colonDynamic = trimmed.match(/dynamic\s*[:：]\s*([^;\n]+)/i);
-  if (colonStatic || colonDynamic) {
-    return {
-      staticVal: (colonStatic?.[1] ?? "").trim(),
-      dynamicVal: (colonDynamic?.[1] ?? "").trim(),
-    };
-  }
-  return { staticVal: trimmed, dynamicVal: "" };
-}
-
-function migrateLegacyBalanceFields(fields: PastedField[]): PastedField[] {
-  const hasLegacy = fields.some((f) => {
-    const n = f.label.trim().toLowerCase();
-    return n === "sitting balance" || n === "standing balance" || n === "static" || n === "dynamic";
-  });
-  if (!hasLegacy) return fields;
-
-  const byNorm = new Map(fields.map((f) => [f.label.trim().toLowerCase(), f]));
-  const legacyStatic = byNorm.get("static")?.content?.trim() ?? "";
-  const legacyDynamic = byNorm.get("dynamic")?.content?.trim() ?? "";
-  const sitSplit = splitCombinedBalanceValue(byNorm.get("sitting balance")?.content ?? "");
-  const standSplit = splitCombinedBalanceValue(byNorm.get("standing balance")?.content ?? "");
-
-  const sitStaticVal = byNorm.get("sitting balance (static)")?.content || sitSplit.staticVal;
-  const sitDynamicVal = byNorm.get("sitting balance (dynamic)")?.content || sitSplit.dynamicVal;
-  const standStaticVal =
-    byNorm.get("standing balance (static)")?.content || standSplit.staticVal || legacyStatic;
-  const standDynamicVal =
-    byNorm.get("standing balance (dynamic)")?.content || standSplit.dynamicVal || legacyDynamic;
-
-  const out: PastedField[] = [];
-  let insertedSit = false;
-  let insertedStand = false;
-
-  for (const field of fields) {
-    const n = field.label.trim().toLowerCase();
-    if (n === "static" || n === "dynamic") continue;
-    if (n === "sitting balance" || n === "sitting balance (static)" || n === "sitting balance (dynamic)") {
-      if (!insertedSit) {
-        const sitEv = byNorm.get("sitting balance")?.evidenceSnippet ?? field.evidenceSnippet;
-        out.push(
-          { label: "Sitting balance (Static)", content: sitStaticVal, evidenceSnippet: sitEv },
-          { label: "Sitting balance (Dynamic)", content: sitDynamicVal, evidenceSnippet: sitEv },
-        );
-        insertedSit = true;
-      }
-      continue;
-    }
-    if (n === "standing balance" || n === "standing balance (static)" || n === "standing balance (dynamic)") {
-      if (!insertedStand) {
-        const standEv = byNorm.get("standing balance")?.evidenceSnippet ?? field.evidenceSnippet;
-        out.push(
-          { label: "Standing balance (Static)", content: standStaticVal, evidenceSnippet: standEv },
-          { label: "Standing balance (Dynamic)", content: standDynamicVal, evidenceSnippet: standEv },
-        );
-        insertedStand = true;
-      }
-      continue;
-    }
-    out.push(field);
-  }
-  return out;
 }

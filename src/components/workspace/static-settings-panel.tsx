@@ -11,8 +11,10 @@ import {
   clearClientAssetsPack,
   clearClientBrowserSecrets,
   importClientAssetsPack,
+  saveClientAiMemory,
   saveClientBrowserSettings,
 } from "@/lib/client/service";
+import { loadAiMemory, mergeAiMemoryStores, normalizeAiMemoryStore } from "@/lib/workspace/ai-memory";
 
 export function StaticSettingsPanel({
   settings,
@@ -94,10 +96,12 @@ export function StaticSettingsPanel({
     try {
       const saved = saveClientBrowserSettings(settings);
       onSettingsChange(saved);
+      const currentMemory = loadAiMemory();
       const envelope = await serializeSettingsExport({
         settings: saved,
         includeSecrets: exportIncludeSecrets,
         passphrase: exportPassphrase,
+        aiMemory: currentMemory,
       });
       const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -130,10 +134,16 @@ export function StaticSettingsPanel({
     };
     const saved = saveClientBrowserSettings(merged);
     onSettingsChange(saved);
+    let memoryNote = "";
+    if (data.aiMemory) {
+      const mergedMemory = mergeAiMemoryStores(loadAiMemory(), normalizeAiMemoryStore(data.aiMemory));
+      await saveClientAiMemory(mergedMemory);
+      memoryNote = `（同時已合併同步 ${mergedMemory.rules.length} 條 AI 記憶規則與 ${mergedMemory.examples.length} 份範例）`;
+    }
     setPendingEncryptedImport(null);
     setImportPassphrase("");
     setTransferError("");
-    setTransferMsg("已成功還原設定檔並套用！");
+    setTransferMsg(`已成功還原設定檔並套用！${memoryNote}`);
     await onSettingsSaved();
   }
 

@@ -32,12 +32,27 @@ import { prepareCatalogBlocksForPlanner } from "@/lib/exercise/dedupe";
 import type { EquipmentSelection } from "@/lib/exercise/equipment";
 import { isCustomExerciseBlockId, type ExerciseCatalog, type ExercisePrescription } from "@/lib/exercise/types";
 import { isStaticMode, withBasePath } from "@/lib/runtime/mode";
+import type { CasePlanItem } from "@/lib/batch/state";
+import {
+  extractSkillRulesForPrompt,
+  formatRulesForPrompt,
+  loadAiMemory,
+  normalizeAiMemoryStore,
+  retrieveMemoryExamplesAsPairedCases,
+  retrieveMemoryExamplesForExercise,
+  saveAiMemory,
+  selectMemoryRulesForScope,
+  type AiMemoryDiffSummary,
+  type AiMemoryStore,
+} from "@/lib/workspace/ai-memory";
 import type { CalendarListItem } from "@/lib/workspace/calendar-list";
 import { draftProgress, type DraftField } from "@/lib/workspace/draft";
 import { planExerciseSheet, type ExerciseAdjustment } from "@/lib/workspace/exercise-plan";
 import { exportCaseFiles, type ExportField } from "@/lib/workspace/export-case";
 import type { CaseFacts } from "@/lib/workspace/facts";
+import { extractFeedbackRulesWithAi, type ExtractFeedbackResult } from "@/lib/workspace/feedback-learn";
 import { isHbtRefused } from "@/lib/workspace/hbt";
+import type { PastedField } from "@/lib/workspace/paste-progress";
 import { createAbortError } from "@/lib/xai/request";
 import { buildOrderedProgressLabels } from "@/lib/workspace/progress-labels";
 
@@ -150,6 +165,91 @@ export function saveClientBrowserSettings(settings: BrowserSettings): BrowserSet
 
 export function clearClientBrowserSecrets(): BrowserSettings {
   return clearBrowserSecrets();
+}
+
+export async function fetchClientAiMemory(): Promise<AiMemoryStore> {
+  const browserStore = loadAiMemory();
+  if (isStaticMode()) {
+    return browserStore;
+  }
+  try {
+    const response = await fetch("/api/ai-memory");
+    if (!response.ok) return browserStore;
+    const payload = (await response.json()) as { memory?: AiMemoryStore };
+    if (!payload.memory) return browserStore;
+    const normalized = normalizeAiMemoryStore(payload.memory);
+    saveAiMemory(normalized);
+    return normalized;
+  } catch {
+    return browserStore;
+  }
+}
+
+export async function saveClientAiMemory(store: AiMemoryStore): Promise<AiMemoryStore> {
+  const savedLocal = saveAiMemory(store);
+  if (isStaticMode()) {
+    return savedLocal;
+  }
+  try {
+    const response = await fetch("/api/ai-memory", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ memory: savedLocal }),
+    });
+    if (!response.ok) return savedLocal;
+    const payload = (await response.json()) as { memory?: AiMemoryStore };
+    if (payload.memory) {
+      return saveAiMemory(payload.memory);
+    }
+  } catch {
+    // Keep browser copy if local API fails
+  }
+  return savedLocal;
+}
+
+export async function requestClientFeedbackLearn(
+  input: {
+    facts: CaseFacts;
+    note: string;
+    diff: AiMemoryDiffSummary;
+    currentFields: PastedField[];
+    currentExercises: CasePlanItem[];
+    clinicianComment: string;
+    existingMemory?: AiMemoryStore;
+  },
+  options?: { signal?: AbortSignal },
+): Promise<ExtractFeedbackResult> {
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
+  if (!isStaticMode()) {
+    const response = await fetch("/api/ai-memory", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "extract", ...input }),
+      signal: options?.signal,
+    });
+    const payload = (await response.json()) as ExtractFeedbackResult & { error?: string };
+    if (!response.ok || payload.error) {
+      throw new Error(payload.error ?? "提煉寫作規則失敗");
+    }
+    return payload;
+  }
+
+  const settings = loadBrowserSettings();
+  const env = browserSettingsToEnv(settings);
+  const existingMemory = input.existingMemory ?? loadAiMemory();
+  return extractFeedbackRulesWithAi({
+    facts: input.facts,
+    note: input.note,
+    diff: input.diff,
+    currentFields: input.currentFields,
+    currentExercises: input.currentExercises,
+    clinicianComment: input.clinicianComment,
+    existingRules: existingMemory.rules,
+    env,
+    signal: options?.signal,
+  });
 }
 
 export async function importClientAssetsPack(zipBytes: Uint8Array): Promise<{
@@ -386,11 +486,18 @@ export async function requestClientDraft(
   if (options?.signal?.aborted) {
     throw createAbortError();
   }
+  const aiMemory = loadAiMemory();
+  const skillRules = extractSkillRulesForPrompt(skillMd).progressRules;
+  const memoryRules = formatRulesForPrompt(selectMemoryRulesForScope(aiMemory, "progress"));
+  const memoryExamples = retrieveMemoryExamplesAsPairedCases(aiMemory, input.note, 3);
   const result = await draftProgress({
     facts: input.facts,
     note: input.note,
     labels: input.labels,
     examples: skillExampleLines(skillMd),
+    skillRules,
+    memoryRules,
+    similarCases: memoryExamples,
     env,
     signal: options?.signal,
   });
@@ -463,6 +570,11 @@ export async function requestClientExercisePlan(
   if (options?.signal?.aborted) {
     throw createAbortError();
   }
+  const [skillMd] = await Promise.all([loadStaticSkillMarkdown()]);
+  const aiMemory = loadAiMemory();
+  const skillRules = extractSkillRulesForPrompt(skillMd).exerciseRules;
+  const memoryRules = formatRulesForPrompt(selectMemoryRulesForScope(aiMemory, "exercise"));
+  const memoryExamples = retrieveMemoryExamplesForExercise(aiMemory, combinedSource, 3);
   const planned = await planExerciseSheet({
     facts: input.facts,
     title: input.title,
@@ -473,6 +585,9 @@ export async function requestClientExercisePlan(
     blocks: namedBlocks,
     pairs: catalog?.pairs,
     doses: catalog?.doses,
+    skillRules,
+    memoryRules,
+    memoryExamples,
     env,
     signal: options?.signal,
   });

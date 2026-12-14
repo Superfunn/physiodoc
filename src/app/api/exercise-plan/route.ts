@@ -6,11 +6,17 @@ import type { ExerciseCatalog } from "@/lib/exercise/types";
 import type { PairedCase } from "@/lib/history/pair";
 import { guardLocal } from "@/lib/http/local-request";
 import { appendOfficeDiagnosticLog, classifyOfficeError } from "@/lib/office/diagnostics";
+import {
+  extractSkillRulesForPrompt,
+  formatRulesForPrompt,
+  retrieveMemoryExamplesForExercise,
+  selectMemoryRulesForScope,
+} from "@/lib/workspace/ai-memory";
 import { planExerciseSheet } from "@/lib/workspace/exercise-plan";
 import type { CaseFacts } from "@/lib/workspace/facts";
 import { isHbtRefused } from "@/lib/workspace/hbt";
 import { retrieveSimilarCases } from "@/lib/workspace/retrieve";
-import { readTemplate } from "@/lib/workspace/store";
+import { loadLocalAiMemory, readTemplate, skillState } from "@/lib/workspace/store";
 
 let cachedCatalog: { mtimeMs: number; value: ExerciseCatalog } | null = null;
 let cachedPaired: { mtimeMs: number; value: PairedCase[] } | null = null;
@@ -37,9 +43,17 @@ export async function POST(request: Request) {
   ) {
     return Response.json({ items: [], skippedReason: "hbt_refused" });
   }
-  const catalog = await readCatalog();
+  const [catalog, paired, skill, aiMemory] = await Promise.all([
+    readCatalog(),
+    readPairedCases(),
+    skillState(),
+    loadLocalAiMemory(),
+  ]);
   const combinedSource = [body.note, body.progressText].filter(Boolean).join("\n");
-  const similar = retrieveSimilarCases(combinedSource, await readPairedCases());
+  const similar = retrieveSimilarCases(combinedSource, paired);
+  const skillRules = extractSkillRulesForPrompt(skill.markdown).exerciseRules;
+  const memoryRules = formatRulesForPrompt(selectMemoryRulesForScope(aiMemory, "exercise"));
+  const memoryExamples = retrieveMemoryExamplesForExercise(aiMemory, combinedSource, 3);
   const namedBlocks = catalog ? prepareCatalogBlocksForPlanner(catalog.blocks) : [];
   let exercises: string[] = [];
   if (namedBlocks.length === 0) {
@@ -53,11 +67,17 @@ export async function POST(request: Request) {
     const planned = await planExerciseSheet({
       facts: body.facts,
       progressText: combinedSource,
+      note: body.note,
+      title: body.title,
+      mx: body.mx,
       exercises,
       blocks: namedBlocks,
       pairs: catalog?.pairs,
       doses: catalog?.doses,
       similarExercises: similar,
+      skillRules,
+      memoryRules,
+      memoryExamples,
       signal: request.signal,
     });
     if (planned.offline) return Response.json({ offline: true, items: [] });
