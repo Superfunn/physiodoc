@@ -2405,6 +2405,9 @@ export function Workspace() {
             <RotateCcw className="h-3.5 w-3.5" />
             重置目前表單
           </Button>
+          <Button variant="outline" asChild title="上傳已修改的 Progress Note (.docx) 以生成獨立 PT 評估表">
+            <Link href="/assessment">PT 評估表</Link>
+          </Button>
           <Button variant="outline" asChild title="為運動圖庫中的圖片命名或修改預設動作名稱">
             <Link href="/catalog">動作圖庫名稱</Link>
           </Button>
